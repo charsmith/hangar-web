@@ -1,0 +1,31 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    ports:
+      - "3100:3000"
+    environment:
+      - AGENT_TEAMS_DIR=/data/agent-teams
+      - CHARTERS_DIR=/data/charters
+      - AGENTS_DIR=/data/agents
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+      - frontend-next:/app/.next
+      - type: bind
+        source: ${AGENT_TEAMS_DIR:-/Users/charsmith/code/agent-teams}
+        target: /data/agent-teams
+        read_only: true
+      - type: bind
+        source: ${CHARTERS_DIR:-/Users/charsmith/code/hacking/pi_agents/charters}
+        target: /data/charters
+        read_only: true
+      - type: bind
+        source: ${AGENTS_DIR:-/Users/charsmith/code/hacking/pi_agents/agents}
+        target: /data/agents
+        read_only: true
+
+volumes:
+  frontend-node-modules:
+  frontend-next:

@@ -1,0 +1,190 @@
+'use client'
+
+import { useState, useCallback } from 'react'
+import Link from 'next/link'
+import { formatDistanceToNow } from 'date-fns'
+import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { useRuns, useCharters } from '@/lib/api'
+import { OutcomeBadge } from '@/components/ui/OutcomeBadge'
+import { CostDisplay } from '@/components/ui/CostDisplay'
+import { DurationDisplay } from '@/components/ui/DurationDisplay'
+import { SkeletonRow } from '@/components/ui/SkeletonCard'
+import { truncate, shortRunId } from '@/lib/utils'
+import type { RunOutcome } from '@/lib/types/run'
+
+const OUTCOMES: RunOutcome[] = ['success', 'error', 'partial', 'running']
+const PAGE_SIZE = 25
+
+export default function RunsPage() {
+  const [search, setSearch] = useState('')
+  const [charter, setCharter] = useState('')
+  const [outcome, setOutcome] = useState<RunOutcome | ''>('')
+  const [offset, setOffset] = useState(0)
+
+  const { data: runs, isLoading } = useRuns({
+    search: search || undefined,
+    charter: charter || undefined,
+    outcome: (outcome || undefined) as RunOutcome | undefined,
+    limit: PAGE_SIZE,
+    offset,
+  })
+
+  const { data: charters } = useCharters()
+
+  const handleSearch = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setSearch(e.target.value)
+    setOffset(0)
+  }, [])
+
+  const total = runs?.total ?? 0
+  const hasNext = offset + PAGE_SIZE < total
+  const hasPrev = offset > 0
+
+  return (
+    <div className="p-6 space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold text-[oklch(0.95_0.005_250)]">Runs</h1>
+        <p className="text-sm text-[oklch(0.58_0.010_250)] mt-0.5">All charter runs</p>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap gap-3">
+        {/* Search */}
+        <div className="relative flex-1 min-w-48">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[oklch(0.40_0.010_250)]" />
+          <input
+            type="text"
+            placeholder="Search tasks..."
+            value={search}
+            onChange={handleSearch}
+            className="w-full pl-9 pr-3 py-2 rounded-[var(--radius-md)] bg-[oklch(0.18_0.010_250)] border border-[oklch(0.25_0.010_250)] text-sm text-[oklch(0.95_0.005_250)] placeholder:text-[oklch(0.40_0.010_250)] focus:outline-none focus:ring-1 focus:ring-[oklch(0.65_0.20_250)]"
+          />
+        </div>
+
+        {/* Charter filter */}
+        <select
+          value={charter}
+          onChange={(e) => { setCharter(e.target.value); setOffset(0) }}
+          className="px-3 py-2 rounded-[var(--radius-md)] bg-[oklch(0.18_0.010_250)] border border-[oklch(0.25_0.010_250)] text-sm text-[oklch(0.95_0.005_250)] focus:outline-none focus:ring-1 focus:ring-[oklch(0.65_0.20_250)]"
+        >
+          <option value="">All charters</option>
+          {charters?.map((c) => (
+            <option key={c.name} value={c.name}>{c.name}</option>
+          ))}
+        </select>
+
+        {/* Outcome filter */}
+        <select
+          value={outcome}
+          onChange={(e) => { setOutcome(e.target.value as RunOutcome | ''); setOffset(0) }}
+          className="px-3 py-2 rounded-[var(--radius-md)] bg-[oklch(0.18_0.010_250)] border border-[oklch(0.25_0.010_250)] text-sm text-[oklch(0.95_0.005_250)] focus:outline-none focus:ring-1 focus:ring-[oklch(0.65_0.20_250)]"
+        >
+          <option value="">All outcomes</option>
+          {OUTCOMES.map((o) => (
+            <option key={o} value={o}>{o}</option>
+          ))}
+        </select>
+      </div>
+
+      {/* Results summary */}
+      {!isLoading && (
+        <p className="text-xs text-[oklch(0.40_0.010_250)]">
+          {total} run{total !== 1 ? 's' : ''}
+          {search && ` matching "${search}"`}
+        </p>
+      )}
+
+      {/* Table */}
+      <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-[oklch(0.25_0.010_250)]">
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Charter / ID</th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Task</th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Outcome</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Cost</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Duration</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Members</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Started</th>
+            </tr>
+          </thead>
+          <tbody>
+            {isLoading
+              ? Array.from({ length: 8 }).map((_, i) => (
+                  <tr key={i}><td colSpan={7} className="p-0"><SkeletonRow /></td></tr>
+                ))
+              : runs?.runs.map((run) => (
+                  <tr
+                    key={`${run.charter}/${run.run_id}`}
+                    className="border-b border-[oklch(0.18_0.010_250)] last:border-0 hover:bg-[oklch(0.15_0.010_250)] transition-colors"
+                  >
+                    <td className="px-4 py-3">
+                      <Link
+                        href={`/charters/${run.charter}`}
+                        className="text-[oklch(0.65_0.20_250)] hover:underline font-mono text-xs block"
+                      >
+                        {run.charter}
+                      </Link>
+                      <span className="text-[oklch(0.40_0.010_250)] font-mono text-xs">
+                        {shortRunId(run.run_id)}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 max-w-sm">
+                      <Link
+                        href={`/runs/${run.charter}/${run.run_id}`}
+                        className="text-[oklch(0.85_0.005_250)] hover:text-white hover:underline"
+                      >
+                        {truncate(run.task, 100)}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-3"><OutcomeBadge outcome={run.outcome} /></td>
+                    <td className="px-4 py-3 text-right">
+                      {run.cost != null ? <CostDisplay cost={run.cost} /> : <span className="text-[oklch(0.40_0.010_250)]">—</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <DurationDisplay durationMs={run.durationMs} />
+                    </td>
+                    <td className="px-4 py-3 text-right text-[oklch(0.58_0.010_250)]">
+                      {run.memberCount ?? '—'}
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
+                      {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                    </td>
+                  </tr>
+                ))}
+          </tbody>
+        </table>
+        {!isLoading && runs?.runs.length === 0 && (
+          <div className="px-4 py-12 text-center text-[oklch(0.40_0.010_250)] text-sm">
+            No runs found.
+          </div>
+        )}
+      </div>
+
+      {/* Pagination */}
+      {total > PAGE_SIZE && (
+        <div className="flex items-center justify-between">
+          <p className="text-xs text-[oklch(0.40_0.010_250)]">
+            Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, total)} of {total}
+          </p>
+          <div className="flex gap-2">
+            <button
+              disabled={!hasPrev}
+              onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-md)] text-sm border border-[oklch(0.25_0.010_250)] bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)] disabled:opacity-40 hover:enabled:text-[oklch(0.95_0.005_250)]"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Prev
+            </button>
+            <button
+              disabled={!hasNext}
+              onClick={() => setOffset(offset + PAGE_SIZE)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-md)] text-sm border border-[oklch(0.25_0.010_250)] bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)] disabled:opacity-40 hover:enabled:text-[oklch(0.95_0.005_250)]"
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
