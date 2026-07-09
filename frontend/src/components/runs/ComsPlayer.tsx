@@ -5,6 +5,47 @@ import { Play, Pause, RotateCcw, ChevronDown, ChevronUp } from 'lucide-react'
 import { format } from 'date-fns'
 import type { ComsEvent } from '@/lib/types/run'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
+import { cn } from '@/lib/utils'
+
+// Expandable preview with reliable height-based toggle
+function ExpandablePreview({ content, expanded, onToggle }: { content: string; expanded: boolean; onToggle: () => void }) {
+  const innerRef = useRef<HTMLDivElement>(null)
+  const COLLAPSED_H = 72 // px ~4.5rem
+  const [isTall, setIsTall] = useState(false)
+
+  useEffect(() => {
+    if (innerRef.current) {
+      setIsTall(innerRef.current.scrollHeight > COLLAPSED_H)
+    }
+  }, [content])
+
+  return (
+    <div className="mt-1.5">
+      <div
+        className="relative text-xs leading-relaxed bg-[oklch(0.15_0.010_250)] rounded-[var(--radius-md)] px-3 py-2 overflow-hidden transition-[max-height] duration-300 ease-in-out"
+        style={{ maxHeight: expanded ? (innerRef.current?.scrollHeight ?? 9999) : COLLAPSED_H }}
+      >
+        <div ref={innerRef}>
+          <MarkdownRenderer
+            content={content}
+            className="prose-p:text-[oklch(0.70_0.005_250)] prose-p:text-xs prose-p:my-0.5 prose-headings:text-xs prose-li:text-xs prose-li:my-0 prose-ul:my-0.5 prose-ol:my-0.5 prose-code:text-[10px]"
+          />
+        </div>
+        {!expanded && isTall && (
+          <div className="absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-[oklch(0.15_0.010_250)] to-transparent rounded-b-[var(--radius-md)] pointer-events-none" />
+        )}
+      </div>
+      {isTall && (
+        <button
+          onClick={onToggle}
+          className="mt-1 flex items-center gap-0.5 text-[10px] text-[oklch(0.45_0.010_250)] hover:text-[oklch(0.65_0.20_250)] transition-colors"
+        >
+          {expanded ? <><ChevronUp className="w-3 h-3" /> Show less</> : <><ChevronDown className="w-3 h-3" /> Show more</>}
+        </button>
+      )}
+    </div>
+  )
+}
 
 interface ComsPlayerProps {
   events: ComsEvent[]
@@ -46,6 +87,7 @@ function AgentPill({ name, dim }: { name: string; dim?: boolean }) {
 function ComsEventRow({ event, elapsed, isNew }: { event: ComsEvent; elapsed: string; isNew: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const hasPreview = !!event.preview
+
 
   return (
     <div className={`flex gap-3 transition-opacity duration-300 ${isNew ? 'animate-fade-in' : ''}`}>
@@ -95,24 +137,14 @@ function ComsEventRow({ event, elapsed, isNew }: { event: ComsEvent; elapsed: st
 
         {/* Preview */}
         {hasPreview && (
-          <div className="mt-1.5">
-            <div
-              className={`text-xs leading-relaxed bg-[oklch(0.15_0.010_250)] rounded-[var(--radius-md)] px-3 py-2 overflow-hidden ${
-                !expanded ? 'max-h-[4.5rem]' : ''
-              }`}
-            >
-              <MarkdownRenderer content={event.preview!} className="prose-p:text-[oklch(0.70_0.005_250)] prose-p:text-xs prose-p:my-0.5 prose-headings:text-xs prose-li:text-xs prose-li:my-0 prose-ul:my-0.5 prose-ol:my-0.5 prose-code:text-[10px]" />
-            </div>
-            <button
-              onClick={() => setExpanded(!expanded)}
-              className="mt-1 flex items-center gap-0.5 text-[10px] text-[oklch(0.45_0.010_250)] hover:text-[oklch(0.65_0.20_250)] transition-colors"
-            >
-              {expanded ? <><ChevronUp className="w-3 h-3" /> Show less</> : <><ChevronDown className="w-3 h-3" /> Show more</>}
-            </button>
-            {event.error && (
-              <div className="mt-1 text-xs text-[oklch(0.65_0.22_27)]">Error: {event.error}</div>
-            )}
-          </div>
+          <ExpandablePreview
+            content={event.preview!}
+            expanded={expanded}
+            onToggle={() => setExpanded(!expanded)}
+          />
+        )}
+        {event.error && (
+          <div className="mt-1 text-xs text-[oklch(0.65_0.22_27)]">Error: {event.error}</div>
         )}
       </div>
     </div>
