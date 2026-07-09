@@ -1,4 +1,4 @@
-export type RunOutcome = 'success' | 'error' | 'partial' | 'running'
+export type RunOutcome = 'success' | 'error' | 'partial' | 'running' | 'rejected' | 'completed'
 export type RunKind = 'team' | 'chain'
 export type MemberRole = 'coordinator' | 'specialist'
 
@@ -30,27 +30,45 @@ export interface RunUsageTotals {
   cost: number
 }
 
-export interface AgentUsage {
-  agent: string
-  cname: string
+export interface AgentUsageStats {
   turns: number
   input: number
   output: number
+  cost: number
+  elapsedMs?: number
   cacheRead?: number
   cacheWrite?: number
-  cost: number
+}
+
+export interface AgentUsage {
+  agent: string
+  cname?: string
+  model?: string
+  usage?: AgentUsageStats
+  // older flat format (kept for compatibility)
+  turns?: number
+  input?: number
+  output?: number
+  cost?: number
   elapsedMs?: number
 }
 
 export interface RunUsage {
   total_cost: number
-  total: RunUsageTotals
+  total?: RunUsageTotals
   per_agent: AgentUsage[]
 }
 
 export interface WorktreeInfo {
-  path: string
+  kind?: string        // 'target' | 'shared'
+  memberName?: string
+  repoDir?: string     // the actual repo being worked on
+  worktreePath?: string
   branch?: string
+  base?: string
+  commits?: { hash: string; subject: string }[]
+  // legacy fields
+  path?: string
   commit?: string
 }
 
@@ -86,6 +104,7 @@ export interface RunSummary {
   cost?: number
   durationMs?: number
   memberCount?: number
+  targetDir?: string   // basename of the repo/dir the run worked on
 }
 
 export interface RunDetail extends RunManifest {
@@ -122,6 +141,27 @@ export interface RunsByCharter {
   charter: string
   count: number
   successRate: number
+}
+
+export interface ComsEvent {
+  ts: string
+  event: 'join' | 'send' | 'receive' | 'reply' | 'leave' | 'broadcast'
+  from: string
+  to?: string
+  project?: string
+  msg_id?: string
+  group_id?: string | null
+  hops?: number
+  preview?: string
+  error?: string | null
+  parse_failed?: boolean
+}
+
+export interface SessionData {
+  coms: ComsEvent[]
+  hasBlackboard: boolean
+  hasInfo: boolean
+  hasTaskLedger: boolean
 }
 
 export interface PaginatedRuns {

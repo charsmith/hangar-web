@@ -32,16 +32,24 @@ Deliverables:
 
 **Goal**: Harden the data layer; make every page show real data.
 
+### Run directory layout (two formats — both must be supported)
+
+Older runs: `{charter}/{run_id}/manifest.json`  
+Newer runs (majority): `{charter}/{run_id}/session/manifest.json`  
+`input.md` / `output.md` always live at the run root in both formats.
+
 Tasks:
-- [ ] `listRuns` — add proper sorting (newest-first), full search (task text + run_id), outcome filtering
-- [ ] `getStats` — implement per-day bucketing for charts (last 14 days), real success rate calc
+- [x] Fix `collectAllRuns` / `getRun` / `getCharterRunCount` to resolve `session/manifest.json` first, fall back to root — **this was why recent runs were invisible**
+- [x] `listRuns` — sorting (newest-first) + search (task/run_id/charter) + outcome filtering already implemented
+- [x] `getStats` — per-day bucketing (last 14 days) + success rate already implemented
+- [x] `RunsTable` — real SWR data + pagination already wired up; pagination needs URL search-param sync
+- [x] Charter filter dropdown — populated from real charter list
+- [x] Loading states — skeleton rows implemented
 - [ ] `listCharters` — parse YAML with `js-yaml`, extract description/kind/members from charter schema
 - [ ] Error boundary around every page (show friendly message on filesystem errors)
-- [ ] `RunsTable` — wire up real SWR data, real pagination with URL search params
-- [ ] Charter filter dropdown — populate from real charter list
-- [ ] Loading states — replace raw `loading...` with `SkeletonCard` and skeleton rows
+- [ ] Pagination state in URL search params (shareable, back-button safe)
 - [ ] Add `cache: 'no-store'` vs ISR strategy per route (run detail = static; run list = dynamic)
-- [ ] Unit tests: `listRuns`, `getStats`, `getCharter` with fixture data
+- [ ] Unit tests: `listRuns`, `getStats`, `getCharter` with fixture data (include both manifest layouts)
 
 ---
 
@@ -89,6 +97,37 @@ Tasks:
 - [ ] Search results highlight matched text
 - [ ] Keyboard shortcuts: `g d` → Dashboard, `g r` → Runs, `g c` → Charters
 - [ ] URL state — search/filter state lives in URL params (shareable links)
+
+---
+
+## Step 5.5 — Charter & Agent Git History (Future)
+
+**Goal**: Surface how charters and agents evolve over time.
+
+Context: charter YAMLs live in `pi_agents/` and `hangar/` (both git repos). Agent `.md` files are also git-tracked. Run manifests record `charter_commit` and `agent_commit` at the time of each run.
+
+Tasks:
+- [ ] Charter detail page — "History" tab: `git log --follow charters/{name}.yaml` rendered as a timeline
+- [ ] Charter history entry: show commit hash, message, date, diff (collapsible)
+- [ ] Agent detail: same `git log` treatment for `agents/{name}.md`
+- [ ] Run detail Charter tab already shows YAML at commit — link back to git history
+- [ ] "Diff since last run" — compare current charter YAML vs the version used in the most recent run
+- [ ] API route: `GET /api/v0/charters/{name}/history` → `git log --format=...` output as JSON
+- [ ] API route: `GET /api/v0/agents/{name}/history` → same
+
+---
+
+## Step 5.6 — Cleanup & Deletion
+
+**Goal**: Remove stale runs and obsolete charters/agents from the UI.
+
+- [x] DELETE runs for a charter — `rm -rf AGENT_TEAMS_DIR/{charter}/` (not git, just artifacts)
+- [x] Optional delete unique agents (only used by this charter) — `git rm + commit` in pi_agents or hangar
+- [x] Optional delete charter YAML — `git rm + commit`
+- [x] Auto-generated commit message, editable before confirming
+- [x] Pre-flight dialog shows run count, unique vs shared agents, git repo for each file
+- [ ] Individual run deletion (from run detail page)
+- [ ] Bulk delete from runs list (multi-select + delete)
 
 ---
 

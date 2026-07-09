@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Home, List, BookOpen, Activity, Anchor } from 'lucide-react'
+import { Home, List, BookOpen, Anchor } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useStats } from '@/lib/api'
 
@@ -47,14 +47,8 @@ export function AppShell({ children }: AppShellProps) {
 
   const navItems: NavItem[] = [
     { href: '/', label: 'Dashboard', icon: <Home className="w-4 h-4" /> },
-    { href: '/runs', label: 'Runs', icon: <List className="w-4 h-4" /> },
+    { href: '/runs', label: 'Runs', icon: <List className="w-4 h-4" />, badge: stats?.activeRuns },
     { href: '/charters', label: 'Charters', icon: <BookOpen className="w-4 h-4" /> },
-    {
-      href: '/runs?outcome=running',
-      label: 'Active',
-      icon: <Activity className="w-4 h-4" />,
-      badge: stats?.activeRuns,
-    },
   ]
 
   return (

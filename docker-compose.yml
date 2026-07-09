@@ -9,6 +9,8 @@ services:
       - AGENT_TEAMS_DIR=/data/agent-teams
       - CHARTERS_DIR=/data/charters
       - AGENTS_DIR=/data/agents
+      - HANGAR_DIR=/data/hangar
+      - PI_AGENTS_REPO_DIR=/data/pi_agents
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
@@ -16,7 +18,6 @@ services:
       - type: bind
         source: ${AGENT_TEAMS_DIR:-/Users/charsmith/code/agent-teams}
         target: /data/agent-teams
-        read_only: true
       - type: bind
         source: ${CHARTERS_DIR:-/Users/charsmith/code/hacking/pi_agents/charters}
         target: /data/charters
@@ -25,6 +26,13 @@ services:
         source: ${AGENTS_DIR:-/Users/charsmith/code/hacking/pi_agents/agents}
         target: /data/agents
         read_only: true
+      - type: bind
+        source: ${HANGAR_HOST_DIR:-/Users/charsmith/code/hacking/hangar}
+        target: /data/hangar
+        read_only: true
+      - type: bind
+        source: ${PI_AGENTS_REPO_HOST_DIR:-/Users/charsmith/code/hacking/pi_agents}
+        target: /data/pi_agents
 
 volumes:
   frontend-node-modules:

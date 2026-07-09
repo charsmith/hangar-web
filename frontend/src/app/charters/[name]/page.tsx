@@ -1,10 +1,12 @@
 'use client'
 
-import { use } from 'react'
+import { use, useState } from 'react'
 import Link from 'next/link'
 import { formatDistanceToNow } from 'date-fns'
-import { ChevronRight } from 'lucide-react'
-import { useCharterDetail } from '@/lib/api'
+import { ChevronRight, ChevronDown, FileText } from 'lucide-react'
+import { useCharterDetail, useAgentDetail } from '@/lib/api'
+import { DeleteCharterDialog } from '@/components/charters/DeleteCharterDialog'
+import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
 import { OutcomeBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
@@ -15,6 +17,47 @@ import { truncate, shortRunId } from '@/lib/utils'
 
 interface PageProps {
   params: Promise<{ name: string }>
+}
+
+function AgentRow({ member }: { member: import('@/lib/types/charter').CharterMember }) {
+  const [expanded, setExpanded] = useState(false)
+  const { data: agent, isLoading } = useAgentDetail(expanded ? member.agent : null)
+
+  return (
+    <div>
+      <div className="flex items-center gap-3 px-4 py-2.5">
+        <span className="font-mono text-xs text-[oklch(0.65_0.20_250)] w-40 shrink-0">{member.agent}</span>
+        <span className="font-mono text-xs text-[oklch(0.58_0.010_250)] w-32 shrink-0">{member.cname ?? '—'}</span>
+        <span className={`px-1.5 py-0.5 rounded text-xs shrink-0 ${
+          member.role === 'coordinator'
+            ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]'
+            : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'
+        }`}>
+          {member.role ?? 'specialist'}
+        </span>
+        {member.model && (
+          <span className="font-mono text-xs text-[oklch(0.45_0.010_250)]">{member.model}</span>
+        )}
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="ml-auto flex items-center gap-1 text-xs text-[oklch(0.45_0.010_250)] hover:text-[oklch(0.65_0.20_250)] transition-colors"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>{expanded ? 'hide' : 'agent.md'}</span>
+          <ChevronDown className={`w-3 h-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+      {expanded && (
+        <div className="border-t border-[oklch(0.18_0.010_250)] bg-[oklch(0.11_0.012_250)] px-6 py-4">
+          {isLoading && <div className="text-xs text-[oklch(0.40_0.010_250)]">Loading…</div>}
+          {!isLoading && !agent && (
+            <div className="text-xs text-[oklch(0.40_0.010_250)] italic">Agent definition not found for &ldquo;{member.agent}&rdquo;.</div>
+          )}
+          {agent && <MarkdownRenderer content={agent.raw} />}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function CharterDetailPage({ params }: PageProps) {
@@ -60,9 +103,12 @@ export default function CharterDetailPage({ params }: PageProps) {
             <p className="text-sm text-[oklch(0.58_0.010_250)] mt-1">{charter.description}</p>
           )}
         </div>
-        <span className="text-xs px-2 py-1 rounded bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)] font-mono">
-          {charter.kind}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs px-2 py-1 rounded bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)] font-mono">
+            {charter.kind}
+          </span>
+          <DeleteCharterDialog charterName={charter.name} />
+        </div>
       </div>
 
       {/* Members / Steps */}
@@ -71,31 +117,11 @@ export default function CharterDetailPage({ params }: PageProps) {
           <div className="px-4 py-3 border-b border-[oklch(0.25_0.010_250)]">
             <h2 className="text-sm font-medium text-[oklch(0.95_0.005_250)]">Members</h2>
           </div>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-[oklch(0.25_0.010_250)]">
-                {['Agent', 'CName', 'Role', 'Model'].map((h) => (
-                  <th key={h} className="text-left px-4 py-2 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {charter.members.map((m, i) => (
-                <tr key={i} className="border-b border-[oklch(0.18_0.010_250)] last:border-0">
-                  <td className="px-4 py-2 font-mono text-xs text-[oklch(0.65_0.20_250)]">{m.agent}</td>
-                  <td className="px-4 py-2 font-mono text-xs text-[oklch(0.58_0.010_250)]">{m.cname ?? '—'}</td>
-                  <td className="px-4 py-2 text-xs">
-                    <span className={`px-1.5 py-0.5 rounded text-xs ${m.role === 'coordinator' ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]' : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'}`}>
-                      {m.role ?? 'specialist'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2 font-mono text-xs text-[oklch(0.58_0.010_250)]">{m.model ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="divide-y divide-[oklch(0.18_0.010_250)]">
+            {charter.members.map((m, i) => (
+              <AgentRow key={i} member={m} />
+            ))}
+          </div>
         </div>
       )}
 

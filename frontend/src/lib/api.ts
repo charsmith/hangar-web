@@ -1,8 +1,8 @@
 'use client'
 
 import useSWR, { type SWRConfiguration } from 'swr'
-import type { DashboardStats, PaginatedRuns, RunDetail, RunOutcome } from './types/run'
-import type { CharterSummary, CharterDetail } from './types/charter'
+import type { DashboardStats, PaginatedRuns, RunDetail, RunOutcome, SessionData } from './types/run'
+import type { CharterSummary, CharterDetail, AgentDefinition } from './types/charter'
 
 const BASE = '/api/v0'
 
@@ -64,6 +64,21 @@ export function useRunOutput(charter: string, runId: string, config?: SWRConfigu
   return useSWR<{ content: string }>(key, fetcher, config)
 }
 
+export function useRunSession(charter: string, runId: string, config?: SWRConfiguration) {
+  const key = charter && runId ? `${BASE}/runs/${charter}/${runId}/session` : null
+  return useSWR<SessionData>(key, fetcher, config)
+}
+
+export function useRunSessionMd(
+  charter: string,
+  runId: string,
+  file: 'blackboard' | 'info',
+  config?: SWRConfiguration
+) {
+  const key = charter && runId ? `${BASE}/runs/${charter}/${runId}/session/${file}` : null
+  return useSWR<{ content: string }>(key, fetcher, config)
+}
+
 // --- Charters ---
 
 export function useCharters(config?: SWRConfiguration) {
@@ -73,4 +88,14 @@ export function useCharters(config?: SWRConfiguration) {
 export function useCharterDetail(name: string, config?: SWRConfiguration) {
   const key = name ? `${BASE}/charters/${name}` : null
   return useSWR<CharterDetail>(key, fetcher, config)
+}
+
+export function useAgentDetail(name: string | null, config?: SWRConfiguration) {
+  const key = name ? `${BASE}/agents/${name}` : null
+  return useSWR<AgentDefinition>(key, fetcher, config)
+}
+
+export function useRunCharterYaml(charter: string, runId: string, config?: SWRConfiguration) {
+  const key = charter && runId ? `${BASE}/runs/${charter}/${runId}/charter-yaml` : null
+  return useSWR<{ content: string; commit: string | null; isHistorical: boolean }>(key, fetcher, config)
 }

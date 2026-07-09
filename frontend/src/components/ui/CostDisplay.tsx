@@ -13,7 +13,7 @@ interface CostDisplayProps {
 export function CostDisplay({ cost, usage, className }: CostDisplayProps) {
   const formatted = formatCost(cost)
 
-  if (!usage) {
+  if (!usage || !usage.total) {
     return <span className={className ?? 'text-sm tabular-nums'}>{formatted}</span>
   }
 

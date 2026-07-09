@@ -12,6 +12,8 @@ import type {
   RunsByDay,
   CostByDay,
   RunsByCharter,
+  ComsEvent,
+  SessionData,
 } from '../types/run'
 
 function getTeamsDir(): string {
@@ -27,7 +29,96 @@ function readManifest(manifestPath: string): RunManifest | null {
   }
 }
 
-function manifestToSummary(manifest: RunManifest): RunSummary {
+/**
+ * Resolve the manifest path for a run directory.
+ * Newer runs store it under session/manifest.json; older ones at the root.
+ */
+function resolveManifestPath(runDir: string): string {
+  const sessionPath = path.join(runDir, 'session', 'manifest.json')
+  if (fs.existsSync(sessionPath)) return sessionPath
+  return path.join(runDir, 'manifest.json')
+}
+
+/**
+ * Resolve the session directory (where coms.jsonl, blackboard.md etc live).
+ * Newer runs: runDir/session/   Older runs: runDir/
+ */
+function resolveSessionDir(runDir: string): string {
+  const sessionPath = path.join(runDir, 'session')
+  return fs.existsSync(sessionPath) ? sessionPath : runDir
+}
+
+/**
+ * Return the mtime of the most recently written file in the session dir.
+ * These files are written frequently during active runs (coms, blackboard, ledger).
+ */
+function latestSessionActivityMs(runDir: string): number {
+  const sessionDir = resolveSessionDir(runDir)
+  const candidates = [
+    path.join(sessionDir, 'coms.jsonl'),
+    path.join(sessionDir, 'blackboard.md'),
+    path.join(sessionDir, 'task-ledger.json'),
+    path.join(sessionDir, 'manifest.json'),
+  ]
+  let latest = 0
+  for (const f of candidates) {
+    try {
+      const mtime = fs.statSync(f).mtimeMs
+      if (mtime > latest) latest = mtime
+    } catch { /* file absent */ }
+  }
+  return latest
+}
+
+/** Detect a run's effective outcome, handling manifests that were never finalized. */
+function resolveOutcome(
+  manifest: RunManifest,
+  runDir: string
+): RunManifest['outcome'] | 'running' {
+  // If completed + outcome are both set, trust the manifest entirely
+  if (manifest.completed && manifest.outcome) return manifest.outcome
+
+  // Explicit outcome without completed timestamp — trust it (e.g. 'rejected')
+  if (manifest.outcome) return manifest.outcome
+
+  // Check session/info.md for a Completed line (written by pi even if manifest wasn't finalized)
+  const sessionDir = resolveSessionDir(runDir)
+  try {
+    const infoPath = path.join(sessionDir, 'info.md')
+    if (fs.existsSync(infoPath) && fs.readFileSync(infoPath, 'utf-8').includes('**Completed:**')) {
+      return 'partial'
+    }
+  } catch { /* ignore */ }
+
+  // output.md present → coordinator finished writing results
+  if (fs.existsSync(path.join(runDir, 'output.md'))) return 'partial'
+
+  // Recent session file activity → still running, regardless of how long it's been
+  const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000  // 45 minutes of silence = not active
+  const lastActivity = latestSessionActivityMs(runDir)
+  const activityAgeMs = Date.now() - lastActivity
+  if (lastActivity > 0 && activityAgeMs < ACTIVE_THRESHOLD_MS) return 'running'
+
+  // No recent activity. If the run is old enough, call it abandoned.
+  const startAgeMs = Date.now() - new Date(manifest.started).getTime()
+  if (startAgeMs > 30 * 60 * 1000) return 'error'  // > 30 min old with no recent writes
+
+  return 'running'  // young run still getting started
+}
+
+/** Extract the human-readable target repo name from worktrees or workDir. */
+function resolveTargetDir(manifest: RunManifest): string | undefined {
+  const wts = manifest.worktrees ?? []
+  // Prefer the explicit 'target' worktree, then 'shared', then first available
+  const wt =
+    wts.find((w) => w.kind === 'target' && w.repoDir) ??
+    wts.find((w) => w.kind === 'shared' && w.repoDir) ??
+    wts.find((w) => w.repoDir)
+  const dir = wt?.repoDir
+  return dir ? path.basename(dir) : undefined
+}
+
+function manifestToSummary(manifest: RunManifest, runDir: string): RunSummary {
   const durationMs =
     manifest.completed && manifest.started
       ? new Date(manifest.completed).getTime() - new Date(manifest.started).getTime()
@@ -40,10 +131,11 @@ function manifestToSummary(manifest: RunManifest): RunSummary {
     task: manifest.task,
     started: manifest.started,
     completed: manifest.completed,
-    outcome: manifest.completed ? manifest.outcome : 'running',
+    outcome: resolveOutcome(manifest, runDir),
     cost: manifest.usage?.total_cost,
     durationMs,
     memberCount: manifest.members?.length,
+    targetDir: resolveTargetDir(manifest),
   }
 }
 
@@ -76,10 +168,11 @@ function collectAllRuns(): RunSummary[] {
     }
 
     for (const runId of runs) {
-      const manifestPath = path.join(charterPath, runId, 'manifest.json')
+      const runDir = path.join(charterPath, runId)
+      const manifestPath = resolveManifestPath(runDir)
       const manifest = readManifest(manifestPath)
       if (!manifest) continue
-      summaries.push(manifestToSummary(manifest))
+      summaries.push(manifestToSummary(manifest, runDir))
     }
   }
 
@@ -119,7 +212,8 @@ export function listRuns(options: ListRunsOptions = {}): PaginatedRuns {
 
 export function getRun(charter: string, runId: string): RunDetail | null {
   const teamsDir = getTeamsDir()
-  const manifestPath = path.join(teamsDir, charter, runId, 'manifest.json')
+  const runDir = path.join(teamsDir, charter, runId)
+  const manifestPath = resolveManifestPath(runDir)
   const manifest = readManifest(manifestPath)
   if (!manifest) return null
 
@@ -130,7 +224,7 @@ export function getRun(charter: string, runId: string): RunDetail | null {
 
   return {
     ...manifest,
-    outcome: manifest.completed ? manifest.outcome : 'running',
+    outcome: resolveOutcome(manifest, runDir),
     cost: manifest.usage?.total_cost ?? 0,
     durationMs,
   }
@@ -165,7 +259,7 @@ export function getStats(): DashboardStats {
   const activeRuns = allRuns.filter((r) => r.outcome === 'running').length
 
   const completed = allRuns.filter((r) => r.outcome && r.outcome !== 'running')
-  const successCount = completed.filter((r) => r.outcome === 'success').length
+  const successCount = completed.filter((r) => r.outcome === 'success' || r.outcome === 'completed').length
   const successRate = completed.length > 0 ? (successCount / completed.length) * 100 : 0
   const totalCost = allRuns.reduce((acc, r) => acc + (r.cost ?? 0), 0)
 
@@ -186,10 +280,11 @@ export function getStats(): DashboardStats {
     if (bucket) {
       bucket.total++
       const outcome = run.outcome ?? 'running'
-      if (outcome === 'success') bucket.success++
-      else if (outcome === 'error') bucket.error++
+      if (outcome === 'success' || outcome === 'completed') bucket.success++
+      else if (outcome === 'error' || outcome === 'rejected') bucket.error++
       else if (outcome === 'partial') bucket.partial++
-      else bucket.running++
+      else if (outcome === 'running') bucket.running++
+      // unknown outcomes are silently ignored rather than counted as running
 
       costMap.set(d, (costMap.get(d) ?? 0) + (run.cost ?? 0))
     }
@@ -237,7 +332,8 @@ export function getCharterRunCount(charterName: string): number {
   const charterPath = path.join(teamsDir, charterName)
   try {
     return fs.readdirSync(charterPath).filter((name) => {
-      const mp = path.join(charterPath, name, 'manifest.json')
+      const runDir = path.join(charterPath, name)
+      const mp = resolveManifestPath(runDir)
       return fs.existsSync(mp)
     }).length
   } catch {
@@ -248,4 +344,59 @@ export function getCharterRunCount(charterName: string): number {
 export function getCharterLastRun(charterName: string): string | undefined {
   const { runs } = listRuns({ charter: charterName, limit: 1 })
   return runs[0]?.started
+}
+
+// --- Session data ---
+
+export function getRunSession(charter: string, runId: string): SessionData | null {
+  const teamsDir = getTeamsDir()
+  const runDir = path.join(teamsDir, charter, runId)
+  const sessionDir = resolveSessionDir(runDir)
+
+  const comsPath = path.join(sessionDir, 'coms.jsonl')
+  if (!fs.existsSync(comsPath)) return null
+
+  let coms: ComsEvent[] = []
+  try {
+    coms = fs
+      .readFileSync(comsPath, 'utf-8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as ComsEvent)
+  } catch { /* ignore malformed lines */ }
+
+  return {
+    coms,
+    hasBlackboard: fs.existsSync(path.join(sessionDir, 'blackboard.md')),
+    hasInfo: fs.existsSync(path.join(sessionDir, 'info.md')),
+    hasTaskLedger: fs.existsSync(path.join(sessionDir, 'task-ledger.json')),
+  }
+}
+
+export function getRunSessionMd(
+  charter: string,
+  runId: string,
+  file: 'blackboard' | 'info' | 'setup'
+): string | null {
+  const teamsDir = getTeamsDir()
+  const runDir = path.join(teamsDir, charter, runId)
+  const sessionDir = resolveSessionDir(runDir)
+  const filePath = path.join(sessionDir, `${file}.md`)
+  try {
+    return fs.readFileSync(filePath, 'utf-8')
+  } catch {
+    return null
+  }
+}
+
+export function getRunTaskLedger(charter: string, runId: string): unknown {
+  const teamsDir = getTeamsDir()
+  const runDir = path.join(teamsDir, charter, runId)
+  const sessionDir = resolveSessionDir(runDir)
+  const filePath = path.join(sessionDir, 'task-ledger.json')
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+  } catch {
+    return null
+  }
 }

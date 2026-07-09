@@ -128,6 +128,11 @@ export default function RunsPage() {
                       <span className="text-[oklch(0.40_0.010_250)] font-mono text-xs">
                         {shortRunId(run.run_id)}
                       </span>
+                      {run.targetDir && (
+                        <span className="mt-0.5 inline-block font-mono text-[10px] px-1.5 py-0.5 rounded bg-[oklch(0.20_0.012_250)] text-[oklch(0.70_0.12_250)]">
+                          {run.targetDir}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 max-w-sm">
                       <Link
