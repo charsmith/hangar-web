@@ -8,22 +8,29 @@ import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
 import { cn } from '@/lib/utils'
 
 // Expandable preview with reliable height-based toggle
+const COLLAPSED_H = 72 // px ~4.5rem
+
 function ExpandablePreview({ content, expanded, onToggle }: { content: string; expanded: boolean; onToggle: () => void }) {
   const innerRef = useRef<HTMLDivElement>(null)
-  const COLLAPSED_H = 72 // px ~4.5rem
-  const [isTall, setIsTall] = useState(false)
+  const [fullHeight, setFullHeight] = useState(0)
+  const isTall = fullHeight > COLLAPSED_H
 
+  // ResizeObserver fires after every layout change, including after
+  // MarkdownRenderer / syntax-highlighter finish painting their content.
   useEffect(() => {
-    if (innerRef.current) {
-      setIsTall(innerRef.current.scrollHeight > COLLAPSED_H)
-    }
-  }, [content])
+    const el = innerRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setFullHeight(el.scrollHeight))
+    ro.observe(el)
+    setFullHeight(el.scrollHeight) // initial read
+    return () => ro.disconnect()
+  }, [])
 
   return (
     <div className="mt-1.5">
       <div
         className="relative text-xs leading-relaxed bg-[oklch(0.15_0.010_250)] rounded-[var(--radius-md)] px-3 py-2 overflow-hidden transition-[max-height] duration-300 ease-in-out"
-        style={{ maxHeight: expanded ? (innerRef.current?.scrollHeight ?? 9999) : COLLAPSED_H }}
+        style={{ maxHeight: expanded ? fullHeight || 9999 : COLLAPSED_H }}
       >
         <div ref={innerRef}>
           <MarkdownRenderer
