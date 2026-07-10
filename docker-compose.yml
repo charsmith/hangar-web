@@ -11,6 +11,7 @@ services:
       - AGENTS_DIR=/data/agents
       - HANGAR_DIR=/data/hangar
       - PI_AGENTS_REPO_DIR=/data/pi_agents
+      - TZ=${TZ:-America/New_York}
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
