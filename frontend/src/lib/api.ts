@@ -33,7 +33,7 @@ export function refreshWhileActive(latest?: Pick<RunDetail, 'status'>): number {
     : 0
 }
 export function useStats(config?: SWRConfiguration<DashboardStats>) {
-  return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, { refreshInterval: 30_000, ...config })
+  return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, config)
 }
 export interface RunsQuery {
   charter?: string

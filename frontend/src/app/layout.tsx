@@ -1,6 +1,8 @@
 import type { Metadata } from 'next'
 import './globals.css'
 import { AppShell } from '@/components/shell/AppShell'
+import { SWRProvider } from '@/lib/SWRProvider'
+import { RefreshProvider } from '@/lib/RefreshProvider'
 
 export const metadata: Metadata = {
   title: {
@@ -14,7 +16,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className="dark">
       <body>
-        <AppShell>{children}</AppShell>
+        <SWRProvider>
+          <RefreshProvider>
+            <AppShell>{children}</AppShell>
+          </RefreshProvider>
+        </SWRProvider>
       </body>
     </html>
   )
