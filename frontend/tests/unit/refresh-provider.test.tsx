@@ -258,4 +258,22 @@ describe('RefreshProvider', () => {
 
     expect(getByTestId('interval').textContent).toBe(String(ACTIVE_MS))
   })
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // Test 15 (NEW): mutate is called with { revalidate: true, populateCache: false }
+  // FAILS now (current code passes { revalidate: true } without populateCache: false)
+  // PASSES after fix adds populateCache: false to the mutate options
+  // ──────────────────────────────────────────────────────────────────────────
+  it('calls mutate with { revalidate: true, populateCache: false } to prevent full-screen skeleton flash on refresh', () => {
+    useStats.mockReturnValue({ data: { activeRuns: 1 } })
+
+    render(<RefreshProvider><span /></RefreshProvider>)
+
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    // Third argument to mutate is the options object
+    const mutateOptions = mockMutate.mock.calls[0][2]
+    expect(mutateOptions).toEqual({ revalidate: true, populateCache: false })
+  })
 })

@@ -33,7 +33,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
           key.startsWith('/api/v0/') &&
           !SKIP_PATTERNS.some((p) => key.includes(p)),
         undefined,
-        { revalidate: true }
+        { revalidate: true, populateCache: false }
       )
     }, intervalMs)
     return () => clearInterval(id)
