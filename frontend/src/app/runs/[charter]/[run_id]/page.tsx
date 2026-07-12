@@ -6,8 +6,15 @@ import Link from 'next/link'
 import { formatDistanceToNow, format } from 'date-fns'
 import * as Tabs from '@radix-ui/react-tabs'
 import { ChevronRight } from 'lucide-react'
-import { useRunDetail, useRunInput, useRunOutput, useRunSession, useRunSessionMd, useRunCharterYaml } from '@/lib/api'
-import { OutcomeBadge } from '@/components/ui/OutcomeBadge'
+import {
+  useRunDetail,
+  useRunInput,
+  useRunOutput,
+  useRunSession,
+  useRunSessionMd,
+  useRunCharterYaml,
+} from '@/lib/api'
+import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
@@ -15,6 +22,8 @@ import { JsonViewer } from '@/components/ui/JsonViewer'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import { formatTokens } from '@/lib/utils'
 import { ComsPlayer } from '@/components/runs/ComsPlayer'
+import { ChainSteps } from '@/components/runs/ChainSteps'
+import type { RunDetail, TeamRunDetail, SessionData } from '@/lib/types/run'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
@@ -22,56 +31,90 @@ interface PageProps {
   params: Promise<{ charter: string; run_id: string }>
 }
 
-function OverviewTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data: run, isLoading } = useRunDetail(charter, runId)
-
-  if (isLoading) return <SkeletonCard className="mt-4" />
-  if (!run) return <div className="mt-4 text-sm text-[oklch(0.65_0.22_27)]">Run not found.</div>
-
+function OverviewTab({ run }: { run: RunDetail }) {
   return (
     <div className="mt-4 space-y-4">
       {/* Task */}
       <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
-        <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-2">Task</h3>
+        <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-2">
+          Task
+        </h3>
         <MarkdownRenderer content={run.task} />
       </div>
 
       {/* Metadata grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: 'Outcome', value: <OutcomeBadge outcome={run.outcome} /> },
-          { label: 'Started', value: <span className="text-sm">{format(new Date(run.started), 'PPp')}</span> },
-          { label: 'Completed', value: run.completed ? <span className="text-sm">{format(new Date(run.completed), 'PPp')}</span> : <span className="text-sm text-[oklch(0.40_0.010_250)]">In progress</span> },
+          { label: 'Lifecycle', value: <LifecycleBadge status={run.status} /> },
+          { label: 'Result', value: <ResultBadge result={run.result} /> },
+          {
+            label: 'Started',
+            value: <span className="text-sm">{format(new Date(run.started), 'PPp')}</span>,
+          },
+          {
+            label: 'Completed',
+            value: run.completed ? (
+              <span className="text-sm">{format(new Date(run.completed), 'PPp')}</span>
+            ) : (
+              <span className="text-sm text-[oklch(0.40_0.010_250)]">In progress</span>
+            ),
+          },
           { label: 'Duration', value: <DurationDisplay durationMs={run.durationMs} /> },
-          { label: 'Cost', value: <CostDisplay cost={run.cost} usage={run.usage} /> },
-          { label: 'Budget', value: <span className="text-sm">${run.budget}</span> },
-          { label: 'Members', value: <span className="text-sm">{run.members?.length ?? 0}</span> },
+          {
+            label: 'Cost',
+            value: (
+              <CostDisplay
+                cost={run.cost ?? 0}
+                usage={run.kind === 'team' ? (run.usage ?? undefined) : undefined}
+              />
+            ),
+          },
+          { label: 'Budget', value: <span className="text-sm">${run.budget ?? '—'}</span> },
+          {
+            label: run.kind === 'team' ? 'Members' : 'Steps',
+            value: (
+              <span className="text-sm">
+                {run.kind === 'team' ? (run.members?.length ?? 0) : run.steps.length}
+              </span>
+            ),
+          },
           { label: 'Kind', value: <span className="text-sm font-mono">{run.kind}</span> },
         ].map(({ label, value }) => (
-          <div key={label} className="rounded-[var(--radius-md)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-3">
+          <div
+            key={label}
+            className="rounded-[var(--radius-md)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-3"
+          >
             <div className="text-xs text-[oklch(0.58_0.010_250)] mb-1">{label}</div>
             {value}
           </div>
         ))}
       </div>
 
-      {run.worktrees && run.worktrees.length > 0 && (() => {
-        const wt =
-          run.worktrees!.find((w) => w.kind === 'target' && w.repoDir) ??
-          run.worktrees!.find((w) => w.repoDir)
-        return wt?.repoDir ? (
-          <div className="rounded-[var(--radius-md)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-3">
-            <div className="text-xs text-[oklch(0.58_0.010_250)] mb-1">Target repo</div>
-            <div className="flex items-baseline gap-2">
-              <span className="font-mono text-sm font-medium text-[oklch(0.80_0.15_250)]">{wt.repoDir.split('/').pop()}</span>
-              <code className="text-xs font-mono text-[oklch(0.45_0.010_250)] truncate">{wt.repoDir}</code>
+      {run.worktrees &&
+        run.worktrees.length > 0 &&
+        (() => {
+          const wt =
+            run.worktrees!.find((w) => w.kind === 'target' && w.repoDir) ??
+            run.worktrees!.find((w) => w.repoDir)
+          return wt?.repoDir ? (
+            <div className="rounded-[var(--radius-md)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-3">
+              <div className="text-xs text-[oklch(0.58_0.010_250)] mb-1">Target repo</div>
+              <div className="flex items-baseline gap-2">
+                <span className="font-mono text-sm font-medium text-[oklch(0.80_0.15_250)]">
+                  {wt.repoDir.split('/').pop()}
+                </span>
+                <code className="text-xs font-mono text-[oklch(0.45_0.010_250)] truncate">
+                  {wt.repoDir}
+                </code>
+              </div>
+              {wt.branch && (
+                <div className="mt-1 text-xs font-mono text-[oklch(0.50_0.010_250)]">
+                  {wt.branch}
+                </div>
+              )}
             </div>
-            {wt.branch && (
-              <div className="mt-1 text-xs font-mono text-[oklch(0.50_0.010_250)]">{wt.branch}</div>
-            )}
-          </div>
-        ) : null
-      })()}
+          ) : null
+        })()}
 
       <JsonViewer data={run} label="Raw manifest" />
     </div>
@@ -82,7 +125,8 @@ function InputTab({ charter, runId }: { charter: string; runId: string }) {
   const { data, isLoading, error } = useRunInput(charter, runId)
 
   if (isLoading) return <SkeletonCard className="mt-4" />
-  if (error) return <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">No input file found.</div>
+  if (error)
+    return <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">No input file found.</div>
 
   return (
     <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-6">
@@ -95,7 +139,10 @@ function OutputTab({ charter, runId }: { charter: string; runId: string }) {
   const { data, isLoading, error } = useRunOutput(charter, runId)
 
   if (isLoading) return <SkeletonCard className="mt-4" />
-  if (error) return <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">No output file found yet.</div>
+  if (error)
+    return (
+      <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">No output file found yet.</div>
+    )
 
   return (
     <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-6">
@@ -104,18 +151,13 @@ function OutputTab({ charter, runId }: { charter: string; runId: string }) {
   )
 }
 
-function MembersTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data: run, isLoading } = useRunDetail(charter, runId)
-
-  if (isLoading) return <SkeletonCard className="mt-4" />
-  if (!run?.members?.length) {
+function MembersTab({ run }: { run: TeamRunDetail }) {
+  if (!run.members?.length) {
     return <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">No members recorded.</div>
   }
 
   // per_agent keyed by cname is the authoritative source for model + usage stats
-  const perAgentByCname = new Map(
-    (run.usage?.per_agent ?? []).map((a) => [a.cname ?? a.agent, a])
-  )
+  const perAgentByCname = new Map((run.usage?.per_agent ?? []).map((a) => [a.cname ?? a.agent, a]))
 
   return (
     <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
@@ -123,7 +165,10 @@ function MembersTab({ charter, runId }: { charter: string; runId: string }) {
         <thead>
           <tr className="border-b border-[oklch(0.25_0.010_250)]">
             {['Agent', 'CName', 'Role', 'Model', 'Turns', 'Cost', 'Active time'].map((h) => (
-              <th key={h} className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+              <th
+                key={h}
+                className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider"
+              >
                 {h}
               </th>
             ))}
@@ -135,49 +180,92 @@ function MembersTab({ charter, runId }: { charter: string; runId: string }) {
             const stats = pa?.usage
             const model = pa?.model ?? m.model
             return (
-            <tr key={m.cname} className="border-b border-[oklch(0.18_0.010_250)] last:border-0">
-              <td className="px-4 py-3 font-mono text-xs text-[oklch(0.65_0.20_250)]">{m.agent}</td>
-              <td className="px-4 py-3 font-mono text-xs text-[oklch(0.58_0.010_250)]">{m.cname}</td>
-              <td className="px-4 py-3 text-xs">
-                <span className={`px-1.5 py-0.5 rounded text-xs ${m.role === 'coordinator' ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]' : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'}`}>
-                  {m.role}
-                </span>
-              </td>
-              <td className="px-4 py-3 font-mono text-xs text-[oklch(0.58_0.010_250)]">{model ?? '—'}</td>
-              <td className="px-4 py-3 tabular-nums text-xs">{stats?.turns ?? m.usage?.turns ?? '—'}</td>
-              <td className="px-4 py-3 tabular-nums text-xs">
-                {(stats?.cost ?? m.usage?.cost) != null
-                  ? `$${(stats?.cost ?? m.usage?.cost)!.toFixed(4)}`
-                  : '—'}
-              </td>
-              <td className="px-4 py-3 tabular-nums text-xs text-[oklch(0.58_0.010_250)]">
-                {(stats?.elapsedMs ?? m.usage?.elapsedMs) != null
-                  ? `${((stats?.elapsedMs ?? m.usage?.elapsedMs)! / 1000).toFixed(1)}s`
-                  : '—'}
-              </td>
-            </tr>
+              <tr key={m.cname} className="border-b border-[oklch(0.18_0.010_250)] last:border-0">
+                <td className="px-4 py-3 font-mono text-xs text-[oklch(0.65_0.20_250)]">
+                  {m.agent}
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-[oklch(0.58_0.010_250)]">
+                  {m.cname}
+                </td>
+                <td className="px-4 py-3 text-xs">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-xs ${m.role === 'coordinator' ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]' : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'}`}
+                  >
+                    {m.role}
+                  </span>
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-[oklch(0.58_0.010_250)]">
+                  {model ?? '—'}
+                </td>
+                <td className="px-4 py-3 tabular-nums text-xs">
+                  {stats?.turns ?? m.usage?.turns ?? '—'}
+                </td>
+                <td className="px-4 py-3 tabular-nums text-xs">
+                  {(stats?.cost ?? m.usage?.cost) != null
+                    ? `$${(stats?.cost ?? m.usage?.cost)!.toFixed(4)}`
+                    : '—'}
+                </td>
+                <td className="px-4 py-3 tabular-nums text-xs text-[oklch(0.58_0.010_250)]">
+                  {(stats?.elapsedMs ?? m.usage?.elapsedMs) != null
+                    ? `${((stats?.elapsedMs ?? m.usage?.elapsedMs)! / 1000).toFixed(1)}s`
+                    : '—'}
+                </td>
+              </tr>
             )
           })}
         </tbody>
       </table>
       {run.usage && (
         <div className="px-4 py-3 border-t border-[oklch(0.25_0.010_250)] flex gap-6 text-xs text-[oklch(0.58_0.010_250)]">
-          <span>Total cost: <strong className="text-[oklch(0.95_0.005_250)]">${run.usage.total_cost.toFixed(4)}</strong></span>
-          {run.usage.total && (<>
-            <span>Input: <strong className="text-[oklch(0.95_0.005_250)]">{formatTokens(run.usage.total.input)}</strong></span>
-            <span>Output: <strong className="text-[oklch(0.95_0.005_250)]">{formatTokens(run.usage.total.output)}</strong></span>
-            <span>Turns: <strong className="text-[oklch(0.95_0.005_250)]">{run.usage.total.turns}</strong></span>
-          </>)}
+          <span>
+            Total cost:{' '}
+            <strong className="text-[oklch(0.95_0.005_250)]">
+              ${run.usage.total_cost.toFixed(4)}
+            </strong>
+          </span>
+          {run.usage.total && (
+            <>
+              <span>
+                Input:{' '}
+                <strong className="text-[oklch(0.95_0.005_250)]">
+                  {formatTokens(run.usage.total.input)}
+                </strong>
+              </span>
+              <span>
+                Output:{' '}
+                <strong className="text-[oklch(0.95_0.005_250)]">
+                  {formatTokens(run.usage.total.output)}
+                </strong>
+              </span>
+              <span>
+                Turns:{' '}
+                <strong className="text-[oklch(0.95_0.005_250)]">{run.usage.total.turns}</strong>
+              </span>
+            </>
+          )}
         </div>
       )}
     </div>
   )
 }
 
-function SessionTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data: session, isLoading, error } = useRunSession(charter, runId)
-  const { data: blackboard } = useRunSessionMd(charter, runId, 'blackboard')
-  const { data: info } = useRunSessionMd(charter, runId, 'info')
+interface ResourceState<T> {
+  data?: T
+  isLoading: boolean
+  error?: unknown
+}
+function SessionTab({
+  sessionState,
+  blackboardState,
+  infoState,
+}: {
+  sessionState: ResourceState<SessionData>
+  blackboardState: ResourceState<{ content: string }>
+  infoState: ResourceState<{ content: string }>
+}) {
+  const { data: session, isLoading, error } = sessionState
+  const blackboard = blackboardState.data
+  const info = infoState.data
   const [showBlackboard, setShowBlackboard] = useState(false)
   const [showInfo, setShowInfo] = useState(false)
 
@@ -195,7 +283,9 @@ function SessionTab({ charter, runId }: { charter: string; runId: string }) {
       {/* Coms player */}
       <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
         <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-4">
-          Communication Log — {session.coms.filter(e => ['send','reply','broadcast'].includes(e.event)).length} messages
+          Communication Log —{' '}
+          {session.coms.filter((e) => ['send', 'reply', 'broadcast'].includes(e.event)).length}{' '}
+          messages
         </h3>
         <ComsPlayer events={session.coms} />
       </div>
@@ -204,15 +294,25 @@ function SessionTab({ charter, runId }: { charter: string; runId: string }) {
       {session.hasBlackboard && (
         <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
           <button
+            type="button"
+            aria-label="Toggle blackboard"
+            aria-expanded={showBlackboard}
+            aria-controls="run-blackboard-panel"
             onClick={() => setShowBlackboard(!showBlackboard)}
             className="w-full flex items-center justify-between px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider hover:text-[oklch(0.95_0.005_250)] transition-colors"
           >
             <span>Blackboard (shared task graph)</span>
-            <ChevronRight className={`w-4 h-4 transition-transform ${showBlackboard ? 'rotate-90' : ''}`} />
+            <ChevronRight
+              className={`w-4 h-4 transition-transform ${showBlackboard ? 'rotate-90' : ''}`}
+            />
           </button>
           {showBlackboard && blackboard && (
-            <div className="border-t border-[oklch(0.25_0.010_250)] p-4">
-              <MarkdownRenderer content={blackboard.content} />
+            <div id="run-blackboard-panel" className="border-t border-[oklch(0.25_0.010_250)] p-4">
+              {blackboardState.isLoading ? (
+                <SkeletonCard />
+              ) : (
+                <MarkdownRenderer content={blackboard.content} />
+              )}
             </div>
           )}
         </div>
@@ -222,15 +322,21 @@ function SessionTab({ charter, runId }: { charter: string; runId: string }) {
       {session.hasInfo && (
         <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
           <button
+            type="button"
+            aria-label="Toggle run info"
+            aria-expanded={showInfo}
+            aria-controls="run-info-panel"
             onClick={() => setShowInfo(!showInfo)}
             className="w-full flex items-center justify-between px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider hover:text-[oklch(0.95_0.005_250)] transition-colors"
           >
             <span>Run Info &amp; Cost Breakdown</span>
-            <ChevronRight className={`w-4 h-4 transition-transform ${showInfo ? 'rotate-90' : ''}`} />
+            <ChevronRight
+              className={`w-4 h-4 transition-transform ${showInfo ? 'rotate-90' : ''}`}
+            />
           </button>
           {showInfo && info && (
-            <div className="border-t border-[oklch(0.25_0.010_250)] p-4">
-              <MarkdownRenderer content={info.content} />
+            <div id="run-info-panel" className="border-t border-[oklch(0.25_0.010_250)] p-4">
+              {infoState.isLoading ? <SkeletonCard /> : <MarkdownRenderer content={info.content} />}
             </div>
           )}
         </div>
@@ -245,7 +351,10 @@ function CharterTab({ charter, runId }: { charter: string; runId: string }) {
   return (
     <div className="mt-4 space-y-3">
       <div className="flex items-center justify-between">
-        <Link href={`/charters/${charter}`} className="text-sm text-[oklch(0.65_0.20_250)] hover:underline">
+        <Link
+          href={`/charters/${charter}`}
+          className="text-sm text-[oklch(0.65_0.20_250)] hover:underline"
+        >
           View charter detail page →
         </Link>
         {data?.isHistorical && data.commit && (
@@ -262,7 +371,7 @@ function CharterTab({ charter, runId }: { charter: string; runId: string }) {
           {charter}.yaml
         </div>
         {isLoading ? (
-          <div className="p-4 text-xs text-[oklch(0.40_0.010_250)]">Loading…</div>
+          <SkeletonCard className="m-4" />
         ) : data?.content ? (
           <SyntaxHighlighter
             language="yaml"
@@ -272,7 +381,9 @@ function CharterTab({ charter, runId }: { charter: string; runId: string }) {
             {data.content}
           </SyntaxHighlighter>
         ) : (
-          <div className="p-4 text-xs text-[oklch(0.40_0.010_250)] italic">Charter YAML not available.</div>
+          <div className="p-4 text-xs text-[oklch(0.40_0.010_250)] italic">
+            Charter YAML not available.
+          </div>
         )}
       </div>
     </div>
@@ -286,32 +397,56 @@ const TAB_STYLES = `
   data-[state=inactive]:text-[oklch(0.58_0.010_250)] data-[state=inactive]:hover:text-[oklch(0.80_0.005_250)]
 `
 
-const VALID_TABS = ['overview', 'input', 'output', 'members', 'charter', 'session'] as const
-type Tab = typeof VALID_TABS[number]
+const VALID_TABS = [
+  'overview',
+  'input',
+  'output',
+  'members',
+  'steps',
+  'charter',
+  'session',
+] as const
+type Tab = (typeof VALID_TABS)[number]
 
 function RunDetailPageInner({ params }: PageProps) {
   const { charter, run_id } = use(params)
-  const { data: run } = useRunDetail(charter, run_id)
+  const detailState = useRunDetail(charter, run_id)
+  const { data: run, isLoading, error } = detailState
+  const active = run?.status === 'starting' || run?.status === 'running'
+  const sessionState = useRunSession(charter, run_id, active)
+  const blackboardState = useRunSessionMd(charter, run_id, 'blackboard', active)
+  const infoState = useRunSessionMd(charter, run_id, 'info', active)
   const router = useRouter()
   const searchParams = useSearchParams()
   const rawTab = searchParams.get('tab') ?? 'overview'
-  const activeTab: Tab = (VALID_TABS as readonly string[]).includes(rawTab) ? rawTab as Tab : 'overview'
+  const activeTab: Tab = (VALID_TABS as readonly string[]).includes(rawTab)
+    ? (rawTab as Tab)
+    : 'overview'
 
-  const handleTabChange = useCallback((tab: string) => {
-    const params = new URLSearchParams(searchParams.toString())
-    params.set('tab', tab)
-    router.replace(`?${params.toString()}`, { scroll: false })
-  }, [router, searchParams])
+  const handleTabChange = useCallback(
+    (tab: string) => {
+      const params = new URLSearchParams(searchParams.toString())
+      params.set('tab', tab)
+      router.replace(`?${params.toString()}`, { scroll: false })
+    },
+    [router, searchParams]
+  )
 
   return (
     <div className="p-6">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-[oklch(0.40_0.010_250)] mb-4">
-        <Link href="/" className="hover:text-[oklch(0.65_0.20_250)]">Dashboard</Link>
+        <Link href="/" className="hover:text-[oklch(0.65_0.20_250)]">
+          Dashboard
+        </Link>
         <ChevronRight className="w-3 h-3" />
-        <Link href="/runs" className="hover:text-[oklch(0.65_0.20_250)]">Runs</Link>
+        <Link href="/runs" className="hover:text-[oklch(0.65_0.20_250)]">
+          Runs
+        </Link>
         <ChevronRight className="w-3 h-3" />
-        <Link href={`/charters/${charter}`} className="hover:text-[oklch(0.65_0.20_250)]">{charter}</Link>
+        <Link href={`/charters/${charter}`} className="hover:text-[oklch(0.65_0.20_250)]">
+          {charter}
+        </Link>
         <ChevronRight className="w-3 h-3" />
         <span className="font-mono text-[oklch(0.58_0.010_250)]">{run_id.slice(0, 8)}</span>
       </nav>
@@ -326,7 +461,12 @@ function RunDetailPageInner({ params }: PageProps) {
             </p>
           )}
         </div>
-        {run?.outcome && <OutcomeBadge outcome={run.outcome} />}
+        {run && (
+          <div className="flex gap-2">
+            <LifecycleBadge status={run.status} />
+            <ResultBadge result={run.result} />
+          </div>
+        )}
       </div>
 
       {/* Tabs */}
@@ -336,9 +476,12 @@ function RunDetailPageInner({ params }: PageProps) {
             { value: 'overview', label: 'Overview' },
             { value: 'input', label: 'Input' },
             { value: 'output', label: 'Output' },
-            { value: 'members', label: 'Members' },
+            {
+              value: run?.kind === 'chain' ? 'steps' : 'members',
+              label: run?.kind === 'chain' ? 'Steps' : 'Members',
+            },
             { value: 'charter', label: 'Charter' },
-          { value: 'session', label: 'Session' },
+            { value: 'session', label: 'Session' },
           ].map(({ value, label }) => (
             <Tabs.Trigger key={value} value={value} className={TAB_STYLES}>
               {label}
@@ -347,7 +490,19 @@ function RunDetailPageInner({ params }: PageProps) {
         </Tabs.List>
 
         <Tabs.Content value="overview">
-          <OverviewTab charter={charter} runId={run_id} />
+          {isLoading ? (
+            <SkeletonCard className="mt-4" />
+          ) : error && (error as { status?: number }).status === 404 ? (
+            <div className="mt-4 text-sm">Run not found.</div>
+          ) : error ? (
+            <div role="alert" className="mt-4 text-sm text-[oklch(0.65_0.22_27)]">
+              Failed to load run. Try again.
+            </div>
+          ) : run ? (
+            <OverviewTab run={run} />
+          ) : (
+            <div className="mt-4 text-sm">Run not found.</div>
+          )}
         </Tabs.Content>
         <Tabs.Content value="input">
           <InputTab charter={charter} runId={run_id} />
@@ -356,13 +511,24 @@ function RunDetailPageInner({ params }: PageProps) {
           <OutputTab charter={charter} runId={run_id} />
         </Tabs.Content>
         <Tabs.Content value="members">
-          <MembersTab charter={charter} runId={run_id} />
+          {run?.kind === 'team' ? <MembersTab run={run} /> : null}
+        </Tabs.Content>
+        <Tabs.Content value="steps">
+          {run?.kind === 'chain' ? (
+            <div className="mt-4">
+              <ChainSteps steps={run.steps} />
+            </div>
+          ) : null}
         </Tabs.Content>
         <Tabs.Content value="charter">
           <CharterTab charter={charter} runId={run_id} />
         </Tabs.Content>
         <Tabs.Content value="session">
-          <SessionTab charter={charter} runId={run_id} />
+          <SessionTab
+            sessionState={sessionState}
+            blackboardState={blackboardState}
+            infoState={infoState}
+          />
         </Tabs.Content>
       </Tabs.Root>
     </div>

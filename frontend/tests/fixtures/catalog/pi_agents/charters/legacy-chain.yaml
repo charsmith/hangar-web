@@ -1,0 +1,4 @@
+kind: chain
+steps:
+  - agent: legacy
+  - system_prompt: inline legacy

@@ -5,12 +5,19 @@ import { Play, Pause, RotateCcw, ChevronDown, ChevronUp } from 'lucide-react'
 import { format } from 'date-fns'
 import type { ComsEvent } from '@/lib/types/run'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
-import { cn } from '@/lib/utils'
 
 // Expandable preview with reliable height-based toggle
 const COLLAPSED_H = 72 // px ~4.5rem
 
-function ExpandablePreview({ content, expanded, onToggle }: { content: string; expanded: boolean; onToggle: () => void }) {
+function ExpandablePreview({
+  content,
+  expanded,
+  onToggle,
+}: {
+  content: string
+  expanded: boolean
+  onToggle: () => void
+}) {
   const innerRef = useRef<HTMLDivElement>(null)
   const [fullHeight, setFullHeight] = useState(0)
   const isTall = fullHeight > COLLAPSED_H
@@ -47,7 +54,15 @@ function ExpandablePreview({ content, expanded, onToggle }: { content: string; e
           onClick={onToggle}
           className="mt-1 flex items-center gap-0.5 text-[10px] text-[oklch(0.45_0.010_250)] hover:text-[oklch(0.65_0.20_250)] transition-colors"
         >
-          {expanded ? <><ChevronUp className="w-3 h-3" /> Show less</> : <><ChevronDown className="w-3 h-3" /> Show more</>}
+          {expanded ? (
+            <>
+              <ChevronUp className="w-3 h-3" /> Show less
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3 h-3" /> Show more
+            </>
+          )}
         </button>
       )}
     </div>
@@ -63,52 +78,75 @@ const VISIBLE_EVENTS = new Set(['join', 'send', 'reply', 'broadcast', 'leave'])
 
 function eventColor(event: ComsEvent['event']) {
   switch (event) {
-    case 'join':    return 'text-[oklch(0.58_0.010_250)] bg-[oklch(0.18_0.010_250)]'
-    case 'send':    return 'text-[oklch(0.65_0.20_250)] bg-[oklch(0.65_0.20_250/0.10)]'
-    case 'reply':   return 'text-[oklch(0.72_0.17_150)] bg-[oklch(0.72_0.17_150/0.10)]'
-    case 'broadcast': return 'text-[oklch(0.80_0.17_80)] bg-[oklch(0.80_0.17_80/0.10)]'
-    case 'leave':   return 'text-[oklch(0.40_0.010_250)] bg-[oklch(0.18_0.010_250)]'
-    default:        return 'text-[oklch(0.58_0.010_250)] bg-[oklch(0.18_0.010_250)]'
+    case 'join':
+      return 'text-[oklch(0.58_0.010_250)] bg-[oklch(0.18_0.010_250)]'
+    case 'send':
+      return 'text-[oklch(0.65_0.20_250)] bg-[oklch(0.65_0.20_250/0.10)]'
+    case 'reply':
+      return 'text-[oklch(0.72_0.17_150)] bg-[oklch(0.72_0.17_150/0.10)]'
+    case 'broadcast':
+      return 'text-[oklch(0.80_0.17_80)] bg-[oklch(0.80_0.17_80/0.10)]'
+    case 'leave':
+      return 'text-[oklch(0.40_0.010_250)] bg-[oklch(0.18_0.010_250)]'
+    default:
+      return 'text-[oklch(0.58_0.010_250)] bg-[oklch(0.18_0.010_250)]'
   }
 }
 
 function eventLabel(event: ComsEvent['event']) {
   switch (event) {
-    case 'join':      return 'joined'
-    case 'send':      return 'sent'
-    case 'reply':     return 'replied'
-    case 'broadcast': return 'broadcast'
-    case 'leave':     return 'left'
-    default:          return event
+    case 'join':
+      return 'joined'
+    case 'send':
+      return 'sent'
+    case 'reply':
+      return 'replied'
+    case 'broadcast':
+      return 'broadcast'
+    case 'leave':
+      return 'left'
+    default:
+      return event
   }
 }
 
 function AgentPill({ name, dim }: { name: string; dim?: boolean }) {
   return (
-    <span className={`font-mono text-xs px-1.5 py-0.5 rounded bg-[oklch(0.20_0.010_250)] ${dim ? 'text-[oklch(0.45_0.010_250)]' : 'text-[oklch(0.75_0.15_250)]'}`}>
+    <span
+      className={`font-mono text-xs px-1.5 py-0.5 rounded bg-[oklch(0.20_0.010_250)] ${dim ? 'text-[oklch(0.45_0.010_250)]' : 'text-[oklch(0.75_0.15_250)]'}`}
+    >
       {name}
     </span>
   )
 }
 
-function ComsEventRow({ event, elapsed, isNew }: { event: ComsEvent; elapsed: string; isNew: boolean }) {
+function ComsEventRow({
+  event,
+  elapsed,
+  isNew,
+}: {
+  event: ComsEvent
+  elapsed: string
+  isNew: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
   const hasPreview = !!event.preview
-
 
   return (
     <div className={`flex gap-3 transition-opacity duration-300 ${isNew ? 'animate-fade-in' : ''}`}>
       {/* Timeline dot */}
       <div className="flex flex-col items-center pt-1.5 shrink-0">
-        <div className={`w-2 h-2 rounded-full ${
-          event.event === 'join' || event.event === 'leave'
-            ? 'bg-[oklch(0.35_0.010_250)]'
-            : event.event === 'reply'
-            ? 'bg-[oklch(0.72_0.17_150)]'
-            : event.event === 'send'
-            ? 'bg-[oklch(0.65_0.20_250)]'
-            : 'bg-[oklch(0.80_0.17_80)]'
-        }`} />
+        <div
+          className={`w-2 h-2 rounded-full ${
+            event.event === 'join' || event.event === 'leave'
+              ? 'bg-[oklch(0.35_0.010_250)]'
+              : event.event === 'reply'
+                ? 'bg-[oklch(0.72_0.17_150)]'
+                : event.event === 'send'
+                  ? 'bg-[oklch(0.65_0.20_250)]'
+                  : 'bg-[oklch(0.80_0.17_80)]'
+          }`}
+        />
         <div className="w-px flex-1 bg-[oklch(0.22_0.010_250)] mt-1" />
       </div>
 
@@ -116,11 +154,15 @@ function ComsEventRow({ event, elapsed, isNew }: { event: ComsEvent; elapsed: st
       <div className="flex-1 pb-4 min-w-0">
         {/* Header row */}
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[10px] text-[oklch(0.40_0.010_250)] tabular-nums shrink-0">{elapsed}</span>
+          <span className="text-[10px] text-[oklch(0.40_0.010_250)] tabular-nums shrink-0">
+            {elapsed}
+          </span>
           <AgentPill name={event.from} />
           {event.event === 'send' || event.event === 'reply' || event.event === 'broadcast' ? (
             <>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${eventColor(event.event)}`}>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${eventColor(event.event)}`}
+              >
                 {eventLabel(event.event)}
               </span>
               {event.to && (
@@ -180,9 +222,10 @@ export function ComsPlayer({ events }: ComsPlayerProps) {
         setRevealed(curr)
       }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible.length])
 
+  // Recursive timer scheduling intentionally calls the stable callback from its own timeout.
   const scheduleNext = useCallback(
     (currentIdx: number) => {
       if (currentIdx >= visible.length - 1) {
@@ -208,7 +251,9 @@ export function ComsPlayer({ events }: ComsPlayerProps) {
     if (playing && revealed < visible.length) {
       scheduleNext(revealed - 1)
     }
-    return () => { if (timerRef.current) clearTimeout(timerRef.current) }
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
   }, [playing, revealed, visible.length, scheduleNext])
 
   // Auto-scroll to bottom as events reveal
@@ -233,7 +278,11 @@ export function ComsPlayer({ events }: ComsPlayerProps) {
   }
 
   if (visible.length === 0) {
-    return <div className="text-sm text-[oklch(0.40_0.010_250)] py-4">No communication events found.</div>
+    return (
+      <div className="text-sm text-[oklch(0.40_0.010_250)] py-4">
+        No communication events found.
+      </div>
+    )
   }
 
   const formatElapsed = (ts: string) => {
@@ -252,10 +301,29 @@ export function ComsPlayer({ events }: ComsPlayerProps) {
       {/* Controls */}
       <div className="flex items-center gap-3">
         <button
-          onClick={playing ? () => { setPlaying(false); if (timerRef.current) clearTimeout(timerRef.current) } : handlePlay}
+          onClick={
+            playing
+              ? () => {
+                  setPlaying(false)
+                  if (timerRef.current) clearTimeout(timerRef.current)
+                }
+              : handlePlay
+          }
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-sm bg-[oklch(0.65_0.20_250)] text-white hover:bg-[oklch(0.60_0.20_250)] transition-colors"
         >
-          {playing ? <><Pause className="w-3.5 h-3.5" /> Pause</> : revealed < visible.length ? <><Play className="w-3.5 h-3.5" /> Resume</> : <><Play className="w-3.5 h-3.5" /> Replay</>}
+          {playing ? (
+            <>
+              <Pause className="w-3.5 h-3.5" /> Pause
+            </>
+          ) : revealed < visible.length ? (
+            <>
+              <Play className="w-3.5 h-3.5" /> Resume
+            </>
+          ) : (
+            <>
+              <Play className="w-3.5 h-3.5" /> Replay
+            </>
+          )}
         </button>
         <button
           onClick={handleReset}

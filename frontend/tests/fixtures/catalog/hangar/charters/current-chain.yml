@@ -1,0 +1,5 @@
+kind: chain
+members:
+  - agent: writer
+    name: display-writer
+  - system_prompt: inline prompt

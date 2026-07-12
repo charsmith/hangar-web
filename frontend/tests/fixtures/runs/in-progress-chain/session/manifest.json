@@ -1,0 +1,30 @@
+{
+  "charter": "fixture-charter",
+  "run_id": "in-progress-chain",
+  "task": "Fixture task",
+  "workDir": "/tmp/work",
+  "started": "2026-07-11T10:00:00.000Z",
+  "budget": 1,
+  "kind": "chain",
+  "completed": null,
+  "outcome": null,
+  "cost": null,
+  "steps": [
+    {
+      "step": 1,
+      "agent": null,
+      "model": null,
+      "status": "pending",
+      "output": null,
+      "cost": null
+    },
+    {
+      "step": 2,
+      "agent": "writer",
+      "model": null,
+      "status": "waiting",
+      "output": null,
+      "cost": null
+    }
+  ]
+}

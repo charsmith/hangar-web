@@ -1,0 +1,16 @@
+{
+  "charter": "fixture-charter",
+  "run_id": "legacy-team",
+  "task": "Fixture task",
+  "workDir": "/tmp/work",
+  "started": "2026-07-11T10:00:00.000Z",
+  "budget": 1,
+  "kind": "team",
+  "completed": "2026-07-11T10:05:00.000Z",
+  "outcome": "success",
+  "usage": {
+    "total_cost": 4,
+    "per_agent": []
+  },
+  "members": []
+}

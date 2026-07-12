@@ -3,368 +3,399 @@ import fs from 'fs'
 import path from 'path'
 import { format, parseISO, isToday, subDays, startOfDay } from 'date-fns'
 import type {
-  RunManifest,
-  RunSummary,
-  RunDetail,
-  DashboardStats,
-  PaginatedRuns,
-  ListRunsOptions,
-  RunsByDay,
-  CostByDay,
-  RunsByCharter,
+  ChainRunStep,
   ComsEvent,
+  CostByDay,
+  DashboardStats,
+  DisplayStatus,
+  ListRunsOptions,
+  PaginatedResponse,
+  ProducerOutcome,
+  RunDetail,
+  RunManifest,
+  RunResult,
+  RunSummary,
+  RunsByCharter,
+  RunsByDay,
   SessionData,
+  TeamState,
 } from '../types/run'
+
+const TEAM_STATES = new Set<TeamState>([
+  'starting',
+  'running',
+  'suspended',
+  'completed',
+  'failed',
+  'killed',
+])
+const OUTCOMES = new Set<ProducerOutcome>([
+  'success',
+  'rejected',
+  'completed',
+  'error',
+  'partial',
+  'running',
+])
+const STEP_STATES = new Set(['pending', 'running', 'stopped', 'waiting', 'done', 'error'])
+const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000
 
 function getTeamsDir(): string {
   return process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
 }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function nullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
 
-function readManifest(manifestPath: string): RunManifest | null {
+function parseStep(value: unknown): ChainRunStep | null {
+  if (
+    !isRecord(value) ||
+    typeof value.step !== 'number' ||
+    !Number.isFinite(value.step) ||
+    !nullableString(value.agent) ||
+    !nullableString(value.model) ||
+    typeof value.status !== 'string' ||
+    !STEP_STATES.has(value.status)
+  )
+    return null
+  if (value.output !== undefined && !nullableString(value.output)) return null
+  if (value.cost !== undefined && value.cost !== null && typeof value.cost !== 'number') return null
+  return {
+    ...value,
+    step: value.step,
+    agent: value.agent,
+    model: value.model,
+    status: value.status as ChainRunStep['status'],
+  } as ChainRunStep
+}
+
+function parseManifest(value: unknown): RunManifest | null {
+  if (
+    !isRecord(value) ||
+    (value.kind !== 'team' && value.kind !== 'chain') ||
+    typeof value.charter !== 'string' ||
+    typeof value.run_id !== 'string' ||
+    typeof value.task !== 'string' ||
+    typeof value.started !== 'string'
+  )
+    return null
+  if (value.completed !== undefined && !nullableString(value.completed)) return null
+  if (
+    value.outcome !== undefined &&
+    value.outcome !== null &&
+    (typeof value.outcome !== 'string' || !OUTCOMES.has(value.outcome as ProducerOutcome))
+  )
+    return null
+  const completed = value.completed === undefined ? null : value.completed
+  const outcome = value.outcome === undefined ? null : value.outcome
+  if (value.kind === 'chain') {
+    if (!Array.isArray(value.steps)) return null
+    const steps = value.steps.map(parseStep)
+    if (steps.some((step) => step === null)) return null
+    if (value.cost !== undefined && value.cost !== null && typeof value.cost !== 'number')
+      return null
+    return {
+      ...value,
+      kind: 'chain',
+      completed,
+      outcome,
+      cost: typeof value.cost === 'number' ? value.cost : null,
+      steps: steps as ChainRunStep[],
+    } as RunManifest
+  }
+  const teamState =
+    typeof value.team_state === 'string' && TEAM_STATES.has(value.team_state as TeamState)
+      ? (value.team_state as TeamState)
+      : undefined
+  const manifest = { ...value, kind: 'team', completed, outcome } as Record<string, unknown>
+  if (teamState) manifest.team_state = teamState
+  else delete manifest.team_state
+  return manifest as unknown as RunManifest
+}
+
+function readManifest(filePath: string): RunManifest | null {
   try {
-    const raw = fs.readFileSync(manifestPath, 'utf-8')
-    return JSON.parse(raw) as RunManifest
+    return parseManifest(JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown)
   } catch {
     return null
   }
 }
-
-/**
- * Resolve the manifest path for a run directory.
- * Newer runs store it under session/manifest.json; older ones at the root.
- */
-function resolveManifestPath(runDir: string): string {
-  const sessionPath = path.join(runDir, 'session', 'manifest.json')
-  if (fs.existsSync(sessionPath)) return sessionPath
-  return path.join(runDir, 'manifest.json')
+function readRunManifest(runDir: string): RunManifest | null {
+  const current = readManifest(path.join(runDir, 'session', 'manifest.json'))
+  return current ?? readManifest(path.join(runDir, 'manifest.json'))
 }
-
-/**
- * Resolve the session directory (where coms.jsonl, blackboard.md etc live).
- * Newer runs: runDir/session/   Older runs: runDir/
- */
 function resolveSessionDir(runDir: string): string {
-  const sessionPath = path.join(runDir, 'session')
-  return fs.existsSync(sessionPath) ? sessionPath : runDir
+  const current = path.join(runDir, 'session')
+  return fs.existsSync(current) ? current : runDir
 }
-
-/**
- * Return the mtime of the most recently written file in the session dir.
- * These files are written frequently during active runs (coms, blackboard, ledger).
- */
-function latestSessionActivityMs(runDir: string): number {
-  const sessionDir = resolveSessionDir(runDir)
-  const candidates = [
-    path.join(sessionDir, 'coms.jsonl'),
-    path.join(sessionDir, 'blackboard.md'),
-    path.join(sessionDir, 'task-ledger.json'),
-    path.join(sessionDir, 'manifest.json'),
-  ]
+function latestActivity(runDir: string): number {
   let latest = 0
-  for (const f of candidates) {
+  for (const name of ['coms.jsonl', 'blackboard.md', 'task-ledger.json', 'manifest.json']) {
     try {
-      const mtime = fs.statSync(f).mtimeMs
-      if (mtime > latest) latest = mtime
-    } catch { /* file absent */ }
+      latest = Math.max(latest, fs.statSync(path.join(resolveSessionDir(runDir), name)).mtimeMs)
+    } catch {
+      /* optional */
+    }
   }
   return latest
 }
 
-/** Detect a run's effective outcome, handling manifests that were never finalized. */
-function resolveOutcome(
+export function resolveDisplayStatus(
   manifest: RunManifest,
-  runDir: string
-): RunManifest['outcome'] | 'running' {
-  // If completed + outcome are both set, trust the manifest entirely
-  if (manifest.completed && manifest.outcome) return manifest.outcome
-
-  // Explicit outcome without completed timestamp — trust it (e.g. 'rejected')
-  if (manifest.outcome) return manifest.outcome
-
-  // Check session/info.md for a Completed line (written by pi even if manifest wasn't finalized)
-  const sessionDir = resolveSessionDir(runDir)
+  runDir: string,
+  nowMs = Date.now()
+): DisplayStatus {
+  if (manifest.kind === 'team' && manifest.team_state) return manifest.team_state
+  if (manifest.outcome === 'success' || manifest.outcome === 'completed') return 'completed'
+  if (manifest.outcome === 'error') return 'failed'
+  if (manifest.outcome === 'running') return 'running'
+  if (manifest.outcome === 'partial' || manifest.outcome === 'rejected') return manifest.outcome
+  const session = resolveSessionDir(runDir)
   try {
-    const infoPath = path.join(sessionDir, 'info.md')
-    if (fs.existsSync(infoPath) && fs.readFileSync(infoPath, 'utf-8').includes('**Completed:**')) {
+    if (fs.readFileSync(path.join(session, 'info.md'), 'utf8').includes('**Completed:**'))
       return 'partial'
-    }
-  } catch { /* ignore */ }
-
-  // output.md present → coordinator finished writing results
+  } catch {
+    /* optional */
+  }
   if (fs.existsSync(path.join(runDir, 'output.md'))) return 'partial'
-
-  // Recent session file activity → still running, regardless of how long it's been
-  const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000  // 45 minutes of silence = not active
-  const lastActivity = latestSessionActivityMs(runDir)
-  const activityAgeMs = Date.now() - lastActivity
-  if (lastActivity > 0 && activityAgeMs < ACTIVE_THRESHOLD_MS) return 'running'
-
-  // No recent activity. If the run is old enough, call it abandoned.
-  const startAgeMs = Date.now() - new Date(manifest.started).getTime()
-  if (startAgeMs > 30 * 60 * 1000) return 'error'  // > 30 min old with no recent writes
-
-  return 'running'  // young run still getting started
+  const activity = latestActivity(runDir)
+  if (activity > 0 && nowMs - activity < ACTIVE_THRESHOLD_MS) return 'running'
+  return nowMs - Date.parse(manifest.started) > 30 * 60 * 1000 ? 'failed' : 'running'
 }
 
-/** Extract the human-readable target repo name from worktrees or workDir. */
-function resolveTargetDir(manifest: RunManifest): string | undefined {
-  const wts = manifest.worktrees ?? []
-  // Prefer the explicit 'target' worktree, then 'shared', then first available
-  const wt =
-    wts.find((w) => w.kind === 'target' && w.repoDir) ??
-    wts.find((w) => w.kind === 'shared' && w.repoDir) ??
-    wts.find((w) => w.repoDir)
-  const dir = wt?.repoDir
-  return dir ? path.basename(dir) : undefined
+export function resolveRunResult(
+  outcome: ProducerOutcome | null,
+  status: DisplayStatus
+): RunResult {
+  if (outcome === 'success' || outcome === 'completed') return 'success'
+  if (outcome === 'rejected') return 'rejected'
+  if (outcome === 'error' || status === 'failed' || status === 'killed') return 'failure'
+  if (outcome === 'partial' || status === 'partial') return 'partial'
+  return 'unknown'
+}
+export function isActiveStatus(status: DisplayStatus): boolean {
+  return status === 'starting' || status === 'running'
+}
+export function getSuccessContribution(run: Pick<RunSummary, 'status' | 'result'>): {
+  eligible: boolean
+  successful: boolean
+} {
+  const eligible = !isActiveStatus(run.status) && run.status !== 'suspended'
+  return { eligible, successful: eligible && run.result === 'success' }
 }
 
-function manifestToSummary(manifest: RunManifest, runDir: string): RunSummary {
-  const durationMs =
-    manifest.completed && manifest.started
-      ? new Date(manifest.completed).getTime() - new Date(manifest.started).getTime()
-      : undefined
-
+function resolveTargetDir(manifest: RunManifest, runDir: string): string | undefined {
+  const worktrees = manifest.worktrees ?? []
+  const selected =
+    worktrees.find((item) => item.kind === 'target' && item.repoDir) ??
+    worktrees.find((item) => item.kind === 'shared' && item.repoDir) ??
+    worktrees.find((item) => item.repoDir)
+  if (selected?.repoDir) return path.basename(selected.repoDir)
+  try {
+    const launch = JSON.parse(
+      fs.readFileSync(path.join(runDir, 'session', 'launch.json'), 'utf8')
+    ) as unknown
+    if (isRecord(launch) && (launch.target_dir === null || typeof launch.target_dir === 'string'))
+      return launch.target_dir === null ? undefined : path.basename(launch.target_dir)
+  } catch {
+    /* optional */
+  }
+  return undefined
+}
+function normalizedCost(manifest: RunManifest): number | null {
+  return manifest.kind === 'chain' ? manifest.cost : (manifest.usage?.total_cost ?? null)
+}
+function toSummary(manifest: RunManifest, runDir: string): RunSummary {
+  const status = resolveDisplayStatus(manifest, runDir)
+  const completed = manifest.completed
   return {
     charter: manifest.charter,
     kind: manifest.kind,
     run_id: manifest.run_id,
     task: manifest.task,
     started: manifest.started,
-    completed: manifest.completed,
-    outcome: resolveOutcome(manifest, runDir),
-    cost: manifest.usage?.total_cost,
-    durationMs,
-    memberCount: manifest.members?.length,
-    targetDir: resolveTargetDir(manifest),
+    completed,
+    outcome: manifest.outcome,
+    ...(manifest.kind === 'team' && manifest.team_state ? { team_state: manifest.team_state } : {}),
+    status,
+    result: resolveRunResult(manifest.outcome, status),
+    cost: normalizedCost(manifest),
+    durationMs: completed ? Date.parse(completed) - Date.parse(manifest.started) : undefined,
+    memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
+    targetDir: resolveTargetDir(manifest, runDir),
   }
 }
 
-/** Walk AGENT_TEAMS_DIR and collect all run summaries. */
-function collectAllRuns(): RunSummary[] {
-  const teamsDir = getTeamsDir()
-  const summaries: RunSummary[] = []
-
-  let charters: string[]
+export function collectAllRuns(): RunSummary[] {
+  const result: RunSummary[] = []
+  let charterNames: string[] = []
   try {
-    charters = fs.readdirSync(teamsDir)
+    charterNames = fs.readdirSync(getTeamsDir())
   } catch {
-    return []
+    return result
   }
-
-  for (const charter of charters) {
-    const charterPath = path.join(teamsDir, charter)
+  for (const charter of charterNames) {
+    const charterDir = path.join(getTeamsDir(), charter)
+    let runNames: string[] = []
     try {
-      const stat = fs.statSync(charterPath)
-      if (!stat.isDirectory()) continue
+      if (!fs.statSync(charterDir).isDirectory()) continue
+      runNames = fs.readdirSync(charterDir)
     } catch {
       continue
     }
-
-    let runs: string[]
-    try {
-      runs = fs.readdirSync(charterPath)
-    } catch {
-      continue
-    }
-
-    for (const runId of runs) {
-      const runDir = path.join(charterPath, runId)
-      const manifestPath = resolveManifestPath(runDir)
-      const manifest = readManifest(manifestPath)
-      if (!manifest) continue
-      summaries.push(manifestToSummary(manifest, runDir))
+    for (const runName of runNames) {
+      const runDir = path.join(charterDir, runName)
+      const manifest = readRunManifest(runDir)
+      if (manifest) result.push(toSummary(manifest, runDir))
     }
   }
-
-  // Sort newest first
-  summaries.sort((a, b) => new Date(b.started).getTime() - new Date(a.started).getTime())
-  return summaries
+  return result.sort((a, b) => Date.parse(b.started) - Date.parse(a.started))
 }
-
-export function listRuns(options: ListRunsOptions = {}): PaginatedRuns {
-  const { charter, limit = 50, offset = 0, search, outcome } = options
-
-  let runs = collectAllRuns()
-
-  if (charter) {
-    runs = runs.filter((r) => r.charter === charter)
-  }
-
-  if (outcome) {
-    runs = runs.filter((r) => (r.outcome ?? 'running') === outcome)
-  }
-
-  if (search) {
-    const q = search.toLowerCase()
-    runs = runs.filter(
-      (r) =>
-        r.task.toLowerCase().includes(q) ||
-        r.run_id.toLowerCase().includes(q) ||
-        r.charter.toLowerCase().includes(q)
+export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<RunSummary> {
+  const page = options.page ?? 1
+  const pageSize = options.page_size ?? 50
+  let items = collectAllRuns()
+  if (options.charter) items = items.filter((run) => run.charter === options.charter)
+  if (options.status) items = items.filter((run) => run.status === options.status)
+  if (options.search) {
+    const query = options.search.toLowerCase()
+    items = items.filter(
+      (run) =>
+        run.task.toLowerCase().includes(query) ||
+        run.run_id.toLowerCase().includes(query) ||
+        run.charter.toLowerCase().includes(query)
     )
   }
-
-  const total = runs.length
-  const page = runs.slice(offset, offset + limit)
-
-  return { runs: page, total, limit, offset }
-}
-
-export function getRun(charter: string, runId: string): RunDetail | null {
-  const teamsDir = getTeamsDir()
-  const runDir = path.join(teamsDir, charter, runId)
-  const manifestPath = resolveManifestPath(runDir)
-  const manifest = readManifest(manifestPath)
-  if (!manifest) return null
-
-  const durationMs =
-    manifest.completed && manifest.started
-      ? new Date(manifest.completed).getTime() - new Date(manifest.started).getTime()
-      : undefined
-
+  const total = items.length
   return {
-    ...manifest,
-    outcome: resolveOutcome(manifest, runDir),
-    cost: manifest.usage?.total_cost ?? 0,
-    durationMs,
+    items: items.slice((page - 1) * pageSize, page * pageSize),
+    total,
+    page,
+    page_size: pageSize,
   }
 }
+export const listRuns = listRunsPage
 
+export function getRun(charter: string, runId: string): RunDetail | null {
+  const runDir = path.join(getTeamsDir(), charter, runId)
+  const manifest = readRunManifest(runDir)
+  if (!manifest) return null
+  return { ...manifest, ...toSummary(manifest, runDir) } as RunDetail
+}
 export function getRunInput(charter: string, runId: string): string | null {
-  const teamsDir = getTeamsDir()
-  const filePath = path.join(teamsDir, charter, runId, 'input.md')
   try {
-    return fs.readFileSync(filePath, 'utf-8')
+    return fs.readFileSync(path.join(getTeamsDir(), charter, runId, 'input.md'), 'utf8')
   } catch {
     return null
   }
 }
-
 export function getRunOutput(charter: string, runId: string): string | null {
-  const teamsDir = getTeamsDir()
-  const filePath = path.join(teamsDir, charter, runId, 'output.md')
   try {
-    return fs.readFileSync(filePath, 'utf-8')
+    return fs.readFileSync(path.join(getTeamsDir(), charter, runId, 'output.md'), 'utf8')
   } catch {
     return null
   }
 }
 
 export function getStats(): DashboardStats {
-  const allRuns = collectAllRuns()
-
+  const all = collectAllRuns()
+  const eligible = all.map(getSuccessContribution).filter((item) => item.eligible)
+  const successes = eligible.filter((item) => item.successful).length
   const now = new Date()
-  const totalRuns = allRuns.length
-  const runsToday = allRuns.filter((r) => isToday(parseISO(r.started))).length
-  const activeRuns = allRuns.filter((r) => r.outcome === 'running').length
-
-  const completed = allRuns.filter((r) => r.outcome && r.outcome !== 'running')
-  const successCount = completed.filter((r) => r.outcome === 'success' || r.outcome === 'completed').length
-  const successRate = completed.length > 0 ? (successCount / completed.length) * 100 : 0
-  const totalCost = allRuns.reduce((acc, r) => acc + (r.cost ?? 0), 0)
-
-  // Build per-day buckets for the last 14 days
-  const days = 14
   const dayMap = new Map<string, RunsByDay>()
-  for (let i = days - 1; i >= 0; i--) {
-    const d = format(startOfDay(subDays(now, i)), 'yyyy-MM-dd')
-    dayMap.set(d, { date: d, success: 0, error: 0, partial: 0, running: 0, total: 0 })
-  }
-
   const costMap = new Map<string, number>()
-  Array.from(dayMap.keys()).forEach((date) => costMap.set(date, 0))
-
-  for (const run of allRuns) {
-    const d = format(parseISO(run.started), 'yyyy-MM-dd')
-    const bucket = dayMap.get(d)
+  for (let index = 13; index >= 0; index--) {
+    const date = format(startOfDay(subDays(now, index)), 'yyyy-MM-dd')
+    dayMap.set(date, {
+      date,
+      starting: 0,
+      running: 0,
+      suspended: 0,
+      completed: 0,
+      failed: 0,
+      killed: 0,
+      partial: 0,
+      rejected: 0,
+      success: 0,
+      error: 0,
+      total: 0,
+    })
+    costMap.set(date, 0)
+  }
+  for (const run of all) {
+    const date = format(parseISO(run.started), 'yyyy-MM-dd')
+    const bucket = dayMap.get(date)
     if (bucket) {
+      bucket[run.status]++
       bucket.total++
-      const outcome = run.outcome ?? 'running'
-      if (outcome === 'success' || outcome === 'completed') bucket.success++
-      else if (outcome === 'error' || outcome === 'rejected') bucket.error++
-      else if (outcome === 'partial') bucket.partial++
-      else if (outcome === 'running') bucket.running++
-      // unknown outcomes are silently ignored rather than counted as running
-
-      costMap.set(d, (costMap.get(d) ?? 0) + (run.cost ?? 0))
+      if (run.result === 'success') bucket.success++
+      if (run.result === 'failure' || run.result === 'rejected') bucket.error++
+      costMap.set(date, (costMap.get(date) ?? 0) + (run.cost ?? 0))
     }
   }
-
-  const runsByDay: RunsByDay[] = Array.from(dayMap.values())
-  const costByDay: CostByDay[] = Array.from(costMap.entries()).map(([date, cost]) => ({
-    date,
-    cost,
-  }))
-
-  // Top 10 charters by run count (last 30 days)
   const cutoff = subDays(now, 30)
-  const recentRuns = allRuns.filter((r) => parseISO(r.started) >= cutoff)
-  const charterCounts = new Map<string, { total: number; success: number }>()
-  for (const run of recentRuns) {
-    const prev = charterCounts.get(run.charter) ?? { total: 0, success: 0 }
-    prev.total++
-    if (run.outcome === 'success') prev.success++
-    charterCounts.set(run.charter, prev)
-  }
-  const runsByCharter: RunsByCharter[] = Array.from(charterCounts.entries())
-    .map(([charter, { total, success }]) => ({
-      charter,
-      count: total,
-      successRate: total > 0 ? (success / total) * 100 : 0,
-    }))
+  const grouped = new Map<string, RunSummary[]>()
+  for (const run of all.filter((item) => parseISO(item.started) >= cutoff))
+    grouped.set(run.charter, [...(grouped.get(run.charter) ?? []), run])
+  const runsByCharter: RunsByCharter[] = [...grouped]
+    .map(([charter, runs]) => {
+      const contributions = runs.map(getSuccessContribution).filter((item) => item.eligible)
+      return {
+        charter,
+        count: runs.length,
+        successRate: contributions.length
+          ? (contributions.filter((item) => item.successful).length * 100) / contributions.length
+          : 0,
+      }
+    })
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
-
   return {
-    totalRuns,
-    runsToday,
-    successRate,
-    totalCost,
-    activeRuns,
-    runsByDay,
-    costByDay,
+    totalRuns: all.length,
+    runsToday: all.filter((run) => isToday(parseISO(run.started))).length,
+    successRate: eligible.length ? (successes * 100) / eligible.length : 0,
+    totalCost: all.reduce((sum, run) => sum + (run.cost ?? 0), 0),
+    activeRuns: all.filter((run) => isActiveStatus(run.status)).length,
+    runsByDay: [...dayMap.values()],
+    costByDay: [...costMap].map(([date, cost]): CostByDay => ({ date, cost })),
     runsByCharter,
   }
 }
-
+export function getCharterRuns(charterName: string): RunSummary[] {
+  return collectAllRuns().filter((run) => run.charter === charterName)
+}
 export function getCharterRunCount(charterName: string): number {
-  const teamsDir = getTeamsDir()
-  const charterPath = path.join(teamsDir, charterName)
-  try {
-    return fs.readdirSync(charterPath).filter((name) => {
-      const runDir = path.join(charterPath, name)
-      const mp = resolveManifestPath(runDir)
-      return fs.existsSync(mp)
-    }).length
-  } catch {
-    return 0
-  }
+  return getCharterRuns(charterName).length
 }
-
 export function getCharterLastRun(charterName: string): string | undefined {
-  const { runs } = listRuns({ charter: charterName, limit: 1 })
-  return runs[0]?.started
+  return getCharterRuns(charterName)[0]?.started
 }
-
-// --- Session data ---
 
 export function getRunSession(charter: string, runId: string): SessionData | null {
-  const teamsDir = getTeamsDir()
-  const runDir = path.join(teamsDir, charter, runId)
+  const runDir = path.join(getTeamsDir(), charter, runId)
   const sessionDir = resolveSessionDir(runDir)
-
-  const comsPath = path.join(sessionDir, 'coms.jsonl')
-  if (!fs.existsSync(comsPath)) return null
-
-  let coms: ComsEvent[] = []
   try {
-    coms = fs
-      .readFileSync(comsPath, 'utf-8')
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as ComsEvent)
-  } catch { /* ignore malformed lines */ }
-
+    if (!fs.statSync(sessionDir).isDirectory()) return null
+  } catch {
+    return null
+  }
+  const coms: ComsEvent[] = []
+  try {
+    for (const line of fs.readFileSync(path.join(sessionDir, 'coms.jsonl'), 'utf8').split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const value = JSON.parse(line) as unknown
+        if (isRecord(value)) coms.push(value as unknown as ComsEvent)
+      } catch {
+        /* skip partial line */
+      }
+    }
+  } catch {
+    /* not created yet */
+  }
   return {
     coms,
     hasBlackboard: fs.existsSync(path.join(sessionDir, 'blackboard.md')),
@@ -372,30 +403,28 @@ export function getRunSession(charter: string, runId: string): SessionData | nul
     hasTaskLedger: fs.existsSync(path.join(sessionDir, 'task-ledger.json')),
   }
 }
-
 export function getRunSessionMd(
   charter: string,
   runId: string,
   file: 'blackboard' | 'info' | 'setup'
 ): string | null {
-  const teamsDir = getTeamsDir()
-  const runDir = path.join(teamsDir, charter, runId)
-  const sessionDir = resolveSessionDir(runDir)
-  const filePath = path.join(sessionDir, `${file}.md`)
   try {
-    return fs.readFileSync(filePath, 'utf-8')
+    return fs.readFileSync(
+      path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), `${file}.md`),
+      'utf8'
+    )
   } catch {
     return null
   }
 }
-
 export function getRunTaskLedger(charter: string, runId: string): unknown {
-  const teamsDir = getTeamsDir()
-  const runDir = path.join(teamsDir, charter, runId)
-  const sessionDir = resolveSessionDir(runDir)
-  const filePath = path.join(sessionDir, 'task-ledger.json')
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+    return JSON.parse(
+      fs.readFileSync(
+        path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), 'task-ledger.json'),
+        'utf8'
+      )
+    ) as unknown
   } catch {
     return null
   }

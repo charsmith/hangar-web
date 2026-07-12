@@ -5,31 +5,40 @@ import Link from 'next/link'
 import { formatDistanceToNow } from 'date-fns'
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useRuns, useCharters } from '@/lib/api'
-import { OutcomeBadge } from '@/components/ui/OutcomeBadge'
+import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
 import { truncate, shortRunId } from '@/lib/utils'
-import type { RunOutcome } from '@/lib/types/run'
+import type { DisplayStatus } from '@/lib/types/run'
 
-const OUTCOMES: RunOutcome[] = ['success', 'error', 'partial', 'running']
+const OUTCOMES: DisplayStatus[] = [
+  'starting',
+  'running',
+  'suspended',
+  'completed',
+  'failed',
+  'killed',
+  'partial',
+  'rejected',
+]
 const PAGE_SIZE = 25
 
 export default function RunsPage() {
   const [search, setSearch] = useState('')
   const [charter, setCharter] = useState('')
-  const [outcome, setOutcome] = useState<RunOutcome | ''>('')
+  const [outcome, setOutcome] = useState<DisplayStatus | ''>('')
   const [offset, setOffset] = useState(0)
 
   const { data: runs, isLoading } = useRuns({
     search: search || undefined,
     charter: charter || undefined,
-    outcome: (outcome || undefined) as RunOutcome | undefined,
-    limit: PAGE_SIZE,
-    offset,
+    status: outcome || undefined,
+    page: offset / PAGE_SIZE + 1,
+    page_size: PAGE_SIZE,
   })
 
-  const { data: charters } = useCharters()
+  const { data: charters } = useCharters({ page: 1, page_size: 100 })
 
   const handleSearch = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setSearch(e.target.value)
@@ -64,24 +73,34 @@ export default function RunsPage() {
         {/* Charter filter */}
         <select
           value={charter}
-          onChange={(e) => { setCharter(e.target.value); setOffset(0) }}
+          onChange={(e) => {
+            setCharter(e.target.value)
+            setOffset(0)
+          }}
           className="px-3 py-2 rounded-[var(--radius-md)] bg-[oklch(0.18_0.010_250)] border border-[oklch(0.25_0.010_250)] text-sm text-[oklch(0.95_0.005_250)] focus:outline-none focus:ring-1 focus:ring-[oklch(0.65_0.20_250)]"
         >
           <option value="">All charters</option>
-          {charters?.map((c) => (
-            <option key={c.name} value={c.name}>{c.name}</option>
+          {charters?.items.map((c) => (
+            <option key={c.name} value={c.name}>
+              {c.name}
+            </option>
           ))}
         </select>
 
         {/* Outcome filter */}
         <select
           value={outcome}
-          onChange={(e) => { setOutcome(e.target.value as RunOutcome | ''); setOffset(0) }}
+          onChange={(e) => {
+            setOutcome(e.target.value as DisplayStatus | '')
+            setOffset(0)
+          }}
           className="px-3 py-2 rounded-[var(--radius-md)] bg-[oklch(0.18_0.010_250)] border border-[oklch(0.25_0.010_250)] text-sm text-[oklch(0.95_0.005_250)] focus:outline-none focus:ring-1 focus:ring-[oklch(0.65_0.20_250)]"
         >
           <option value="">All outcomes</option>
           {OUTCOMES.map((o) => (
-            <option key={o} value={o}>{o}</option>
+            <option key={o} value={o}>
+              {o}
+            </option>
           ))}
         </select>
       </div>
@@ -99,21 +118,39 @@ export default function RunsPage() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-[oklch(0.25_0.010_250)]">
-              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Charter / ID</th>
-              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Task</th>
-              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Outcome</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Cost</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Duration</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Members</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">Started</th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Charter / ID
+              </th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Task
+              </th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Outcome
+              </th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Cost
+              </th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Duration
+              </th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Members
+              </th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                Started
+              </th>
             </tr>
           </thead>
           <tbody>
             {isLoading
               ? Array.from({ length: 8 }).map((_, i) => (
-                  <tr key={i}><td colSpan={7} className="p-0"><SkeletonRow /></td></tr>
+                  <tr key={i}>
+                    <td colSpan={7} className="p-0">
+                      <SkeletonRow />
+                    </td>
+                  </tr>
                 ))
-              : runs?.runs.map((run) => (
+              : runs?.items.map((run) => (
                   <tr
                     key={`${run.charter}/${run.run_id}`}
                     className="border-b border-[oklch(0.18_0.010_250)] last:border-0 hover:bg-[oklch(0.15_0.010_250)] transition-colors"
@@ -142,9 +179,18 @@ export default function RunsPage() {
                         {truncate(run.task, 100)}
                       </Link>
                     </td>
-                    <td className="px-4 py-3"><OutcomeBadge outcome={run.outcome} /></td>
+                    <td className="px-4 py-3">
+                      <div className="flex gap-1">
+                        <LifecycleBadge status={run.status} />
+                        <ResultBadge result={run.result} />
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-right">
-                      {run.cost != null ? <CostDisplay cost={run.cost} /> : <span className="text-[oklch(0.40_0.010_250)]">—</span>}
+                      {run.cost != null ? (
+                        <CostDisplay cost={run.cost} />
+                      ) : (
+                        <span className="text-[oklch(0.40_0.010_250)]">—</span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <DurationDisplay durationMs={run.durationMs} />
@@ -159,7 +205,7 @@ export default function RunsPage() {
                 ))}
           </tbody>
         </table>
-        {!isLoading && runs?.runs.length === 0 && (
+        {!isLoading && runs?.items.length === 0 && (
           <div className="px-4 py-12 text-center text-[oklch(0.40_0.010_250)] text-sm">
             No runs found.
           </div>

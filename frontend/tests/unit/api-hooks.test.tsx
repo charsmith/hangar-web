@@ -1,0 +1,64 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { useSWR } = vi.hoisted(() => ({ useSWR: vi.fn(() => ({ data: undefined })) }))
+vi.mock('swr', () => ({ default: useSWR }))
+
+beforeEach(() => {
+  useSWR.mockClear()
+  vi.stubGlobal('fetch', vi.fn())
+})
+
+describe('typed SWR API polling contracts', () => {
+  it('polls absent, starting, and running detail every five seconds then stops for every inactive lifecycle', async () => {
+    const api = (await import('@/lib/api')) as Record<string, unknown>
+    expect(api.ACTIVE_POLL_INTERVAL_MS).toBe(5000)
+    const refresh = api.refreshWhileActive as (latest?: { status: string }) => number
+    expect(refresh(undefined)).toBe(5000)
+    expect(refresh({ status: 'starting' })).toBe(5000)
+    expect(refresh({ status: 'running' })).toBe(5000)
+    for (const status of ['suspended', 'completed', 'failed', 'killed', 'partial', 'rejected'])
+      expect(refresh({ status })).toBe(0)
+  })
+
+  it('keeps detail subscribed after initial no-data/404 and configures dynamic refresh', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRunDetail('charter', 'run')
+    const [, , config] = useSWR.mock.calls.at(-1)!
+    expect((config as Record<string, unknown>).refreshInterval).toEqual(expect.any(Function))
+    expect(
+      (config as { refreshInterval: (data?: unknown) => number }).refreshInterval(undefined)
+    ).toBe(5000)
+  })
+
+  it.each(['session', 'blackboard', 'info'])(
+    'polls %s resources only while active regardless of visibility',
+    async (resource) => {
+      const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+      if (resource === 'session') api.useRunSession('c', 'r', true)
+      else api.useRunSessionMd('c', 'r', resource, true)
+      expect(useSWR.mock.calls.at(-1)?.[2]).toMatchObject({ refreshInterval: 5000 })
+      useSWR.mockClear()
+      if (resource === 'session') api.useRunSession('c', 'r', false)
+      else api.useRunSessionMd('c', 'r', resource, false)
+      expect(useSWR.mock.calls.at(-1)?.[2]).toMatchObject({ refreshInterval: 0 })
+    }
+  )
+
+  it('fetch errors expose status 404 separately from 500', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRunDetail('c', 'r')
+    const fetcher = useSWR.mock.calls.at(-1)?.[1] as (url: string) => Promise<unknown>
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('missing', { status: 404 }))
+    await expect(fetcher('/missing')).rejects.toMatchObject({ name: 'ApiError', status: 404 })
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('boom', { status: 500 }))
+    await expect(fetcher('/boom')).rejects.toMatchObject({ name: 'ApiError', status: 500 })
+  })
+
+  it('runs and charters hooks request and decode canonical items envelopes', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRuns({ page: 2, page_size: 25 })
+    expect(useSWR.mock.calls.at(-1)?.[0]).toContain('page=2&page_size=25')
+    api.useCharters({ page: 3, page_size: 100 })
+    expect(useSWR.mock.calls.at(-1)?.[0]).toContain('page=3&page_size=100')
+  })
+})

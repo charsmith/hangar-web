@@ -7,7 +7,7 @@ import { ChevronRight, ChevronDown, FileText } from 'lucide-react'
 import { useCharterDetail, useAgentDetail } from '@/lib/api'
 import { DeleteCharterDialog } from '@/components/charters/DeleteCharterDialog'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
-import { OutcomeBadge } from '@/components/ui/OutcomeBadge'
+import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
@@ -26,13 +26,19 @@ function AgentRow({ member }: { member: import('@/lib/types/charter').CharterMem
   return (
     <div>
       <div className="flex items-center gap-3 px-4 py-2.5">
-        <span className="font-mono text-xs text-[oklch(0.65_0.20_250)] w-40 shrink-0">{member.agent}</span>
-        <span className="font-mono text-xs text-[oklch(0.58_0.010_250)] w-32 shrink-0">{member.cname ?? '—'}</span>
-        <span className={`px-1.5 py-0.5 rounded text-xs shrink-0 ${
-          member.role === 'coordinator'
-            ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]'
-            : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'
-        }`}>
+        <span className="font-mono text-xs text-[oklch(0.65_0.20_250)] w-40 shrink-0">
+          {member.agent}
+        </span>
+        <span className="font-mono text-xs text-[oklch(0.58_0.010_250)] w-32 shrink-0">
+          {member.cname ?? '—'}
+        </span>
+        <span
+          className={`px-1.5 py-0.5 rounded text-xs shrink-0 ${
+            member.role === 'coordinator'
+              ? 'bg-[oklch(0.65_0.20_250/0.15)] text-[oklch(0.65_0.20_250)]'
+              : 'bg-[oklch(0.18_0.010_250)] text-[oklch(0.58_0.010_250)]'
+          }`}
+        >
           {member.role ?? 'specialist'}
         </span>
         {member.model && (
@@ -51,7 +57,9 @@ function AgentRow({ member }: { member: import('@/lib/types/charter').CharterMem
         <div className="border-t border-[oklch(0.18_0.010_250)] bg-[oklch(0.11_0.012_250)] px-6 py-4">
           {isLoading && <div className="text-xs text-[oklch(0.40_0.010_250)]">Loading…</div>}
           {!isLoading && !agent && (
-            <div className="text-xs text-[oklch(0.40_0.010_250)] italic">Agent definition not found for &ldquo;{member.agent}&rdquo;.</div>
+            <div className="text-xs text-[oklch(0.40_0.010_250)] italic">
+              Agent definition not found for &ldquo;{member.agent}&rdquo;.
+            </div>
           )}
           {agent && <MarkdownRenderer content={agent.raw} />}
         </div>
@@ -88,9 +96,13 @@ export default function CharterDetailPage({ params }: PageProps) {
     <div className="p-6 space-y-6">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-[oklch(0.40_0.010_250)]">
-        <Link href="/" className="hover:text-[oklch(0.65_0.20_250)]">Dashboard</Link>
+        <Link href="/" className="hover:text-[oklch(0.65_0.20_250)]">
+          Dashboard
+        </Link>
         <ChevronRight className="w-3 h-3" />
-        <Link href="/charters" className="hover:text-[oklch(0.65_0.20_250)]">Charters</Link>
+        <Link href="/charters" className="hover:text-[oklch(0.65_0.20_250)]">
+          Charters
+        </Link>
         <ChevronRight className="w-3 h-3" />
         <span className="font-mono text-[oklch(0.58_0.010_250)]">{name}</span>
       </nav>
@@ -98,7 +110,9 @@ export default function CharterDetailPage({ params }: PageProps) {
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-xl font-semibold font-mono text-[oklch(0.95_0.005_250)]">{charter.name}</h1>
+          <h1 className="text-xl font-semibold font-mono text-[oklch(0.95_0.005_250)]">
+            {charter.name}
+          </h1>
           {charter.description && (
             <p className="text-sm text-[oklch(0.58_0.010_250)] mt-1">{charter.description}</p>
           )}
@@ -149,7 +163,10 @@ export default function CharterDetailPage({ params }: PageProps) {
               <thead>
                 <tr className="border-b border-[oklch(0.25_0.010_250)]">
                   {['Run ID', 'Task', 'Outcome', 'Cost', 'Duration', 'Started'].map((h) => (
-                    <th key={h} className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
+                    <th
+                      key={h}
+                      className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider"
+                    >
                       {h}
                     </th>
                   ))}
@@ -177,11 +194,22 @@ export default function CharterDetailPage({ params }: PageProps) {
                         {truncate(run.task, 80)}
                       </Link>
                     </td>
-                    <td className="px-4 py-3"><OutcomeBadge outcome={run.outcome} /></td>
                     <td className="px-4 py-3">
-                      {run.cost != null ? <CostDisplay cost={run.cost} /> : <span className="text-[oklch(0.40_0.010_250)] text-sm">—</span>}
+                      <div className="flex gap-1">
+                        <LifecycleBadge status={run.status} />
+                        <ResultBadge result={run.result} />
+                      </div>
                     </td>
-                    <td className="px-4 py-3"><DurationDisplay durationMs={run.durationMs} /></td>
+                    <td className="px-4 py-3">
+                      {run.cost != null ? (
+                        <CostDisplay cost={run.cost} />
+                      ) : (
+                        <span className="text-[oklch(0.40_0.010_250)] text-sm">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <DurationDisplay durationMs={run.durationMs} />
+                    </td>
                     <td className="px-4 py-3 text-xs text-[oklch(0.58_0.010_250)]">
                       {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
                     </td>
@@ -191,7 +219,10 @@ export default function CharterDetailPage({ params }: PageProps) {
             </table>
           </div>
           <div className="mt-2">
-            <Link href={`/runs?charter=${charter.name}`} className="text-xs text-[oklch(0.65_0.20_250)] hover:underline">
+            <Link
+              href={`/runs?charter=${charter.name}`}
+              className="text-xs text-[oklch(0.65_0.20_250)] hover:underline"
+            >
               View all runs for this charter →
             </Link>
           </div>

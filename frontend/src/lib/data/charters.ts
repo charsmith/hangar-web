@@ -1,168 +1,304 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
-import { execSync } from 'child_process'
+import * as childProcess from 'child_process'
 import yaml from 'js-yaml'
 import matter from 'gray-matter'
-import type { CharterSummary, CharterDetail, CharterMember, CharterChainStep, AgentDefinition } from '../types/charter'
-import { listRuns, getCharterRunCount, getCharterLastRun } from './runs'
+import type {
+  AgentDefinition,
+  CharterChainStep,
+  CharterDetail,
+  CharterKind,
+  CharterMember,
+  CharterSummary,
+  PaginatedCharters,
+} from '../types/charter'
+import { getCharterRuns, getSuccessContribution } from './runs'
 
-/** All directories to search for charter YAML files (deduped, existing only). */
+export type CatalogSource = 'hangar' | 'pi_agents'
+interface ParsedCharter {
+  name: string
+  kind: CharterKind
+  description?: string
+  members?: CharterMember[]
+  steps?: CharterChainStep[]
+  raw: string
+  parsed: Record<string, unknown>
+}
+export interface CharterSourceRecord {
+  name: string
+  extension: '.yaml' | '.yml'
+  source: CatalogSource
+  readPath: string
+  repoRelativePath: string | null
+  parsed: ParsedCharter
+}
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function existingDirs(
+  entries: Array<{ dir: string | undefined; source: CatalogSource }>
+): Array<{ dir: string; source: CatalogSource }> {
+  const seen = new Set<string>()
+  return entries.filter((entry): entry is { dir: string; source: CatalogSource } => {
+    if (!entry.dir || seen.has(entry.dir)) return false
+    try {
+      if (!fs.statSync(entry.dir).isDirectory()) return false
+    } catch {
+      return false
+    }
+    seen.add(entry.dir)
+    return true
+  })
+}
+export function getCharterSources(): Array<{ dir: string; source: CatalogSource }> {
+  return existingDirs([
+    {
+      dir: process.env.HANGAR_DIR ? path.join(process.env.HANGAR_DIR, 'charters') : undefined,
+      source: 'hangar',
+    },
+    { dir: process.env.CHARTERS_DIR ?? '/data/charters', source: 'pi_agents' },
+  ])
+}
+export function getAgentSources(): Array<{ dir: string; source: CatalogSource }> {
+  return existingDirs([
+    {
+      dir: process.env.HANGAR_DIR ? path.join(process.env.HANGAR_DIR, 'agents') : undefined,
+      source: 'hangar',
+    },
+    { dir: process.env.AGENTS_DIR ?? '/data/agents', source: 'pi_agents' },
+  ])
+}
 export function getChartersDirs(): string[] {
-  const dirs = [
-    process.env.CHARTERS_DIR ?? '/data/charters',
-  ]
-  const hangarDir = process.env.HANGAR_DIR
-  if (hangarDir) dirs.push(path.join(hangarDir, 'charters'))
-  return [...new Set(dirs)].filter((d) => { try { return fs.statSync(d).isDirectory() } catch { return false } })
+  return getCharterSources().map((item) => item.dir)
 }
-
-/** All directories to search for agent .md files (deduped, existing only). */
 export function getAgentsDirs(): string[] {
-  const dirs = [
-    process.env.AGENTS_DIR ?? '/data/agents',
-  ]
-  const hangarDir = process.env.HANGAR_DIR
-  if (hangarDir) dirs.push(path.join(hangarDir, 'agents'))
-  return [...new Set(dirs)].filter((d) => { try { return fs.statSync(d).isDirectory() } catch { return false } })
+  return getAgentSources().map((item) => item.dir)
 }
-
-function parseCharterFile(filePath: string): { name: string; kind: 'team' | 'chain'; description?: string; members?: CharterMember[]; steps?: CharterChainStep[]; raw: string; parsed: Record<string, unknown> } | null {
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+function agentIdentity(value: Record<string, unknown>): string | null {
+  const identity = stringValue(value.agent) ?? stringValue(value.name)
+  return identity ? identity.replace(/\.md$/, '') : null
+}
+function parseCharterFile(filePath: string): ParsedCharter | null {
   try {
-    const raw = fs.readFileSync(filePath, 'utf-8')
-    const parsed = yaml.load(raw) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object') return null
-
-    const name = path.basename(filePath, '.yaml')
-    const kind: 'team' | 'chain' = (parsed.kind as string) === 'chain' ? 'chain' : 'team'
-    const description = (parsed.description as string | undefined) ??
-      (parsed.task as string | undefined)?.slice(0, 120)
-
-    // Extract members for teams
+    const raw = fs.readFileSync(filePath, 'utf8')
+    const loaded = yaml.load(raw) as unknown
+    if (!isRecord(loaded)) return null
+    const match = path.basename(filePath).match(/^(.*)(\.ya?ml)$/)
+    if (!match) return null
+    const name = match[1]
+    const kind: CharterKind = loaded.kind === 'chain' ? 'chain' : 'team'
+    const description = stringValue(loaded.description) ?? stringValue(loaded.task)?.slice(0, 120)
     let members: CharterMember[] | undefined
-    if (Array.isArray(parsed.members)) {
-      members = (parsed.members as Record<string, unknown>[]).map((m) => ({
-        agent: String(m.agent ?? ''),
-        cname: m.cname ? String(m.cname) : undefined,
-        role: (m.role as 'coordinator' | 'specialist') ?? 'specialist',
-        count: m.count as number | undefined,
-        model: m.model ? String(m.model) : undefined,
-      }))
-    }
-
-    // Extract steps for chains
     let steps: CharterChainStep[] | undefined
-    if (Array.isArray(parsed.steps)) {
-      steps = (parsed.steps as Record<string, unknown>[]).map((s) => ({
-        agent: String(s.agent ?? ''),
-        cname: s.cname ? String(s.cname) : undefined,
-        model: s.model ? String(s.model) : undefined,
+    if (kind === 'chain') {
+      const source = Array.isArray(loaded.members)
+        ? loaded.members
+        : Array.isArray(loaded.steps)
+          ? loaded.steps
+          : []
+      steps = source.filter(isRecord).map((item) => ({
+        agent: agentIdentity(item),
+        ...(stringValue(item.cname) ? { cname: stringValue(item.cname) } : {}),
+        ...(stringValue(item.model) ? { model: stringValue(item.model) } : {}),
+        ...(stringValue(item.system_prompt)
+          ? { system_prompt: stringValue(item.system_prompt) }
+          : {}),
       }))
-    }
-
-    return { name, kind, description, members, steps, raw, parsed }
+    } else if (Array.isArray(loaded.members))
+      members = loaded.members.filter(isRecord).map((item) => ({
+        agent: agentIdentity(item) ?? '',
+        ...(stringValue(item.cname) ? { cname: stringValue(item.cname) } : {}),
+        role: item.role === 'coordinator' ? 'coordinator' : 'specialist',
+        ...(typeof item.count === 'number' ? { count: item.count } : {}),
+        ...(stringValue(item.model) ? { model: stringValue(item.model) } : {}),
+      }))
+    return { name, kind, description, members, steps, raw, parsed: loaded }
   } catch {
     return null
   }
 }
-
-export function listCharters(): CharterSummary[] {
-  const summaries: CharterSummary[] = []
-  const seen = new Set<string>()
-
-  for (const chartersDir of getChartersDirs()) {
-    let files: string[]
-    try { files = fs.readdirSync(chartersDir) } catch { continue }
-
-    for (const file of files) {
-      if (!file.endsWith('.yaml') || file.includes('.bak.')) continue
-      const filePath = path.join(chartersDir, file)
-      const charter = parseCharterFile(filePath)
-      if (!charter || seen.has(charter.name)) continue
-      seen.add(charter.name)
-
-      const runCount = getCharterRunCount(charter.name)
-      const lastRun = getCharterLastRun(charter.name)
-      const { runs } = listRuns({ charter: charter.name, limit: 100 })
-      const completed = runs.filter((r) => r.outcome && r.outcome !== 'running')
-      const successRate =
-        completed.length > 0
-          ? (completed.filter((r) => r.outcome === 'success').length / completed.length) * 100
-          : undefined
-
-      summaries.push({ name: charter.name, kind: charter.kind, description: charter.description, runCount, lastRun, successRate })
-    }
-  }
-
-  summaries.sort((a, b) => a.name.localeCompare(b.name))
-  return summaries
-}
-
-export function getCharter(name: string): CharterDetail | null {
-  for (const chartersDir of getChartersDirs()) {
-    const filePath = path.join(chartersDir, `${name}.yaml`)
-    if (!fs.existsSync(filePath)) continue
-    const charter = parseCharterFile(filePath)
-    if (!charter) continue
-    const { runs: recentRuns } = listRuns({ charter: name, limit: 20 })
-    return { name: charter.name, kind: charter.kind, description: charter.description, raw: charter.raw, parsed: charter.parsed, members: charter.members, steps: charter.steps, filePath, recentRuns }
-  }
-  return null
-}
-
-/**
- * Return the YAML of a charter as it existed at a specific git commit.
- * Tries all known charter repo roots. Returns null if git is unavailable.
- */
-export function getCharterAtCommit(charterName: string, commit: string): string | null {
-  for (const chartersDir of getChartersDirs()) {
-    try {
-      // chartersDir may be a git repo root or a subdirectory — find the root
-      const gitRoot = execSync(`git -C "${chartersDir}" rev-parse --show-toplevel`, { encoding: 'utf-8', stdio: ['pipe','pipe','pipe'] }).trim()
-      const relPath = path.relative(gitRoot, path.join(chartersDir, `${charterName}.yaml`))
-      return execSync(`git -C "${gitRoot}" show "${commit}:${relPath}"`, { encoding: 'utf-8', stdio: ['pipe','pipe','pipe'] })
-    } catch { /* try next dir */ }
-  }
-  return null
-}
-
-function parseAgentFile(filePath: string): AgentDefinition | null {
-  let raw: string
-  try { raw = fs.readFileSync(filePath, 'utf-8') } catch { return null }
-  let frontmatter: Record<string, unknown> | undefined
-  let description: string | undefined
-  let model: string | undefined
+function orderedFiles(dir: string): string[] {
+  let files: string[]
   try {
-    const parsed = matter(raw)
-    frontmatter = parsed.data as Record<string, unknown>
-    description = (parsed.data.description as string | undefined) ??
-      parsed.content.split('\n').find((l) => l.trim().length > 0 && !l.startsWith('#'))?.trim()
-    model = parsed.data.model as string | undefined
-  } catch { /* raw as-is */ }
-  return { name: path.basename(filePath, '.md'), description, model, raw, frontmatter, filePath }
+    files = fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+  return files
+    .filter((file) => /\.ya?ml$/.test(file) && !file.includes('.bak.'))
+    .sort((a, b) => {
+      const an = a.replace(/\.ya?ml$/, ''),
+        bn = b.replace(/\.ya?ml$/, '')
+      if (an === bn) return a.endsWith('.yaml') ? -1 : 1
+      return a.localeCompare(b)
+    })
 }
-
-export function getAgent(name: string): AgentDefinition | null {
-  const baseName = name.endsWith('.md') ? name : `${name}.md`
-  for (const agentsDir of getAgentsDirs()) {
-    const filePath = path.join(agentsDir, baseName)
-    if (fs.existsSync(filePath)) return parseAgentFile(filePath)
+export function collectCharterSourceRecords(): CharterSourceRecord[] {
+  const result: CharterSourceRecord[] = []
+  for (const { dir, source } of getCharterSources())
+    for (const file of orderedFiles(dir)) {
+      const readPath = path.join(dir, file)
+      const parsed = parseCharterFile(readPath)
+      if (!parsed) continue
+      const extension = file.endsWith('.yaml') ? '.yaml' : '.yml'
+      result.push({
+        name: parsed.name,
+        extension,
+        source,
+        readPath,
+        repoRelativePath: path.join('charters', file),
+        parsed,
+      })
+    }
+  return result
+}
+export function resolveVisibleCharters(): CharterSourceRecord[] {
+  const seen = new Set<string>()
+  return collectCharterSourceRecords().filter((record) => {
+    if (seen.has(record.name)) return false
+    seen.add(record.name)
+    return true
+  })
+}
+function summary(record: CharterSourceRecord): CharterSummary {
+  const runs = getCharterRuns(record.name)
+  const contribution = runs.map(getSuccessContribution).filter((item) => item.eligible)
+  return {
+    name: record.name,
+    kind: record.parsed.kind,
+    description: record.parsed.description,
+    runCount: runs.length,
+    lastRun: runs[0]?.started,
+    successRate: contribution.length
+      ? (contribution.filter((item) => item.successful).length * 100) / contribution.length
+      : undefined,
+  }
+}
+export function collectAllCharters(): CharterSummary[] {
+  return resolveVisibleCharters()
+    .map(summary)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+export function listCharters(): CharterSummary[] {
+  return collectAllCharters()
+}
+export function listChartersPage(
+  options: { page?: number; page_size?: number } = {}
+): PaginatedCharters {
+  const page = options.page ?? 1,
+    pageSize = options.page_size ?? 50,
+    all = collectAllCharters()
+  return {
+    items: all.slice((page - 1) * pageSize, page * pageSize),
+    total: all.length,
+    page,
+    page_size: pageSize,
+  }
+}
+export function getCharter(name: string): CharterDetail | null {
+  const record = resolveVisibleCharters().find((item) => item.name === name)
+  if (!record) return null
+  return {
+    name: record.name,
+    kind: record.parsed.kind,
+    description: record.parsed.description,
+    raw: record.parsed.raw,
+    parsed: record.parsed.parsed,
+    members: record.parsed.members,
+    steps: record.parsed.steps,
+    filePath: record.readPath,
+    recentRuns: getCharterRuns(name).slice(0, 20),
+  }
+}
+export function getCharterAtCommit(charterName: string, commit: string): string | null {
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(charterName) ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(commit)
+  )
+    return null
+  for (const record of resolveVisibleCharters().filter((item) => item.name === charterName)) {
+    try {
+      const root = childProcess
+        .execFileSync(
+          'git',
+          ['-C', path.dirname(record.readPath), 'rev-parse', '--show-toplevel'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+        )
+        .trim()
+      const canonicalRoot = fs.realpathSync(root)
+      const canonicalReadPath = fs.realpathSync(record.readPath)
+      const relative = path.relative(canonicalRoot, canonicalReadPath)
+      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+        continue
+      return childProcess.execFileSync(
+        'git',
+        ['-C', canonicalRoot, 'show', `${commit}:${relative}`],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }
+      )
+    } catch {
+      /* next */
+    }
   }
   return null
 }
-
+function parseAgentFile(filePath: string): AgentDefinition | null {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8')
+    let frontmatter: Record<string, unknown> | undefined
+    let description: string | undefined
+    let model: string | undefined
+    try {
+      const parsed = matter(raw)
+      frontmatter = parsed.data as Record<string, unknown>
+      description =
+        stringValue(parsed.data.description) ??
+        parsed.content
+          .split('\n')
+          .find((line) => line.trim() && !line.startsWith('#'))
+          ?.trim()
+      model = stringValue(parsed.data.model)
+    } catch {
+      /* raw */
+    }
+    return { name: path.basename(filePath, '.md'), description, model, raw, frontmatter, filePath }
+  } catch {
+    return null
+  }
+}
+export function getAgent(name: string): AgentDefinition | null {
+  const safeName = name.replace(/\.md$/, '')
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(safeName)) return null
+  for (const { dir } of getAgentSources()) {
+    const file = path.join(dir, `${safeName}.md`)
+    if (fs.existsSync(file)) return parseAgentFile(file)
+  }
+  return null
+}
 export function listAgents(): AgentDefinition[] {
-  const seen = new Set<string>()
-  const agents: AgentDefinition[] = []
-  for (const agentsDir of getAgentsDirs()) {
-    let files: string[]
-    try { files = fs.readdirSync(agentsDir) } catch { continue }
-    for (const file of files) {
+  const seen = new Set<string>(),
+    result: AgentDefinition[] = []
+  for (const { dir } of getAgentSources()) {
+    let files: string[] = []
+    try {
+      files = fs.readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const file of files.sort()) {
       if (!file.endsWith('.md') || seen.has(file)) continue
-      seen.add(file)
-      const agent = parseAgentFile(path.join(agentsDir, file))
-      if (agent) agents.push(agent)
+      const parsed = parseAgentFile(path.join(dir, file))
+      if (parsed) {
+        seen.add(file)
+        result.push(parsed)
+      }
     }
   }
-  return agents.sort((a, b) => a.name.localeCompare(b.name))
+  return result.sort((a, b) => a.name.localeCompare(b.name))
 }

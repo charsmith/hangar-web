@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM node:20-alpine AS base
-RUN corepack enable
+RUN apk add --no-cache git && corepack enable
 WORKDIR /app
 
 # Dev stage — deps only, source bind-mounted
@@ -21,6 +21,7 @@ RUN yarn build
 
 # Prod
 FROM node:20-alpine AS prod
+RUN apk add --no-cache git
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0

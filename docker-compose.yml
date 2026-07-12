@@ -30,7 +30,6 @@ services:
       - type: bind
         source: ${HANGAR_HOST_DIR:-/Users/charsmith/code/hacking/hangar}
         target: /data/hangar
-        read_only: true
       - type: bind
         source: ${PI_AGENTS_REPO_HOST_DIR:-/Users/charsmith/code/hacking/pi_agents}
         target: /data/pi_agents

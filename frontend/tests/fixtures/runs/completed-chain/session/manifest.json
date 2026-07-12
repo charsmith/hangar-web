@@ -1,0 +1,22 @@
+{
+  "charter": "fixture-charter",
+  "run_id": "completed-chain",
+  "task": "Fixture task",
+  "workDir": "/tmp/work",
+  "started": "2026-07-11T10:00:00.000Z",
+  "budget": 1,
+  "kind": "chain",
+  "completed": "2026-07-11T10:05:00.000Z",
+  "outcome": "completed",
+  "cost": 2.5,
+  "steps": [
+    {
+      "step": 1,
+      "agent": "writer",
+      "model": "m",
+      "status": "done",
+      "output": "ok",
+      "cost": 2.5
+    }
+  ]
+}

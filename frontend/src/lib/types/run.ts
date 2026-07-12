@@ -1,6 +1,12 @@
-export type RunOutcome = 'success' | 'error' | 'partial' | 'running' | 'rejected' | 'completed'
+export type TeamState = 'starting' | 'running' | 'suspended' | 'completed' | 'failed' | 'killed'
+export type ProducerOutcome = 'success' | 'rejected' | 'completed' | 'error' | 'partial' | 'running'
+/** @deprecated use ProducerOutcome */
+export type RunOutcome = ProducerOutcome
+export type DisplayStatus = TeamState | 'partial' | 'rejected'
+export type RunResult = 'success' | 'rejected' | 'failure' | 'partial' | 'unknown'
 export type RunKind = 'team' | 'chain'
 export type MemberRole = 'coordinator' | 'specialist'
+export type ChainStepStatus = 'pending' | 'running' | 'stopped' | 'waiting' | 'done' | 'error'
 
 export interface RunMemberUsage {
   turns: number
@@ -9,7 +15,6 @@ export interface RunMemberUsage {
   cost: number
   elapsedMs: number
 }
-
 export interface RunMember {
   agent: string
   cname: string
@@ -20,7 +25,6 @@ export interface RunMember {
   session_file?: string
   usage?: RunMemberUsage
 }
-
 export interface RunUsageTotals {
   turns: number
   input: number
@@ -29,7 +33,6 @@ export interface RunUsageTotals {
   cacheWrite: number
   cost: number
 }
-
 export interface AgentUsageStats {
   turns: number
   input: number
@@ -39,77 +42,108 @@ export interface AgentUsageStats {
   cacheRead?: number
   cacheWrite?: number
 }
-
 export interface AgentUsage {
   agent: string
   cname?: string
   model?: string
   usage?: AgentUsageStats
-  // older flat format (kept for compatibility)
   turns?: number
   input?: number
   output?: number
   cost?: number
   elapsedMs?: number
 }
-
 export interface RunUsage {
   total_cost: number
   total?: RunUsageTotals
   per_agent: AgentUsage[]
 }
-
 export interface WorktreeInfo {
-  kind?: string        // 'target' | 'shared'
+  kind?: string
   memberName?: string
-  repoDir?: string     // the actual repo being worked on
+  repoDir?: string
   worktreePath?: string
   branch?: string
   base?: string
   commits?: { hash: string; subject: string }[]
-  // legacy fields
   path?: string
   commit?: string
 }
+export interface ChainRunStep {
+  step: number
+  agent: string | null
+  model: string | null
+  status: ChainStepStatus
+  output?: string | null
+  cost?: number | null
+  started?: string | null
+  completed?: string | null
+  error?: string | null
+}
 
-export interface RunManifest {
+interface RunManifestBase {
   charter: string
   kind: RunKind
   run_id: string
   task: string
-  workDir: string
+  workDir?: string
   started: string
-  budget: number
+  budget?: number
+  completed: string | null
+  outcome: ProducerOutcome | null
   coordinator_pid?: number
   charter_file?: string
   charter_commit?: string
-  members?: RunMember[]
-  completed?: string
-  outcome?: RunOutcome
-  usage?: RunUsage
   worktree?: string
   worktrees?: WorktreeInfo[]
 }
+export interface TeamRunManifest extends RunManifestBase {
+  kind: 'team'
+  team_state?: TeamState
+  members?: RunMember[]
+  usage?: RunUsage | null
+}
+export interface ChainRunManifest extends RunManifestBase {
+  kind: 'chain'
+  steps: ChainRunStep[]
+  cost: number | null
+}
+export type RunManifest = TeamRunManifest | ChainRunManifest
 
-// --- Derived / API shapes ---
-
-export interface RunSummary {
+interface DerivedRunBase {
   charter: string
   kind: RunKind
   run_id: string
   task: string
   started: string
-  completed?: string
-  outcome?: RunOutcome
-  cost?: number
+  completed: string | null
+  outcome: ProducerOutcome | null
+  team_state?: TeamState
+  status: DisplayStatus
+  result: RunResult
+  cost: number | null
   durationMs?: number
-  memberCount?: number
-  targetDir?: string   // basename of the repo/dir the run worked on
+  targetDir?: string
 }
-
-export interface RunDetail extends RunManifest {
-  durationMs?: number
-  cost: number
+export interface RunSummary extends DerivedRunBase {
+  memberCount?: number
+}
+export type TeamRunDetail = TeamRunManifest & DerivedRunBase
+export type ChainRunDetail = ChainRunManifest & DerivedRunBase
+export type RunDetail = TeamRunDetail | ChainRunDetail
+export interface PaginatedResponse<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+export type PaginatedRuns = PaginatedResponse<RunSummary>
+export interface ListRunsOptions {
+  charter?: string
+  page?: number
+  page_size?: number
+  search?: string
+  status?: DisplayStatus
 }
 
 export interface DashboardStats {
@@ -122,27 +156,29 @@ export interface DashboardStats {
   costByDay: CostByDay[]
   runsByCharter: RunsByCharter[]
 }
-
 export interface RunsByDay {
-  date: string // 'YYYY-MM-DD'
+  date: string
+  starting: number
+  running: number
+  suspended: number
+  completed: number
+  failed: number
+  killed: number
+  partial: number
+  rejected: number
   success: number
   error: number
-  partial: number
-  running: number
   total: number
 }
-
 export interface CostByDay {
-  date: string // 'YYYY-MM-DD'
+  date: string
   cost: number
 }
-
 export interface RunsByCharter {
   charter: string
   count: number
   successRate: number
 }
-
 export interface ComsEvent {
   ts: string
   event: 'join' | 'send' | 'receive' | 'reply' | 'leave' | 'broadcast'
@@ -156,25 +192,12 @@ export interface ComsEvent {
   error?: string | null
   parse_failed?: boolean
 }
-
 export interface SessionData {
   coms: ComsEvent[]
   hasBlackboard: boolean
   hasInfo: boolean
   hasTaskLedger: boolean
 }
-
-export interface PaginatedRuns {
-  runs: RunSummary[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export interface ListRunsOptions {
-  charter?: string
-  limit?: number
-  offset?: number
-  search?: string
-  outcome?: RunOutcome
+export interface LaunchRecord {
+  target_dir?: string | null
 }

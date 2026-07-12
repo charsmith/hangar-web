@@ -1,0 +1,21 @@
+{
+  "charter": "fixture-charter",
+  "run_id": "legacy-chain",
+  "task": "Fixture task",
+  "workDir": "/tmp/work",
+  "started": "2026-07-11T10:00:00.000Z",
+  "budget": 1,
+  "kind": "chain",
+  "completed": "2026-07-11T10:05:00.000Z",
+  "outcome": "completed",
+  "cost": 3,
+  "steps": [
+    {
+      "step": 1,
+      "agent": "legacy",
+      "model": null,
+      "status": "done",
+      "output": "done"
+    }
+  ]
+}

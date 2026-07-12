@@ -1,0 +1,13 @@
+{
+  "charter": "fixture-charter",
+  "run_id": "suspended",
+  "task": "Fixture task",
+  "workDir": "/tmp/work",
+  "started": "2026-07-11T10:00:00.000Z",
+  "budget": 1,
+  "kind": "team",
+  "team_state": "suspended",
+  "completed": null,
+  "outcome": null,
+  "members": []
+}

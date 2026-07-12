@@ -1,260 +1,323 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
-import { execSync } from 'child_process'
-import yaml from 'js-yaml'
-import { getChartersDirs, getAgentsDirs, getAgent } from './charters'
-import { listRuns } from './runs'
+import { execFileSync } from 'child_process'
+import type {
+  CharterCleanupResult,
+  CharterDeletionPreview,
+  CleanupRepoResult,
+  PublicAgentCandidate,
+  PublicRepoPath,
+  PublicSharedAgent,
+} from '../types/charter'
+import {
+  collectCharterSourceRecords,
+  getAgent,
+  resolveVisibleCharters,
+  type CatalogSource,
+  type CharterSourceRecord,
+} from './charters'
+import { getCharterRunCount } from './runs'
 
-function getTeamsDir() {
-  return process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
+export class CleanupError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'CleanupError'
+    this.status = status
+  }
 }
-
-/**
- * Resolve the git root and repo-relative path for a file.
- *
- * In Docker, AGENTS_DIR and CHARTERS_DIR are read-only subdirectory mounts
- * (they have no .git). We map them to the writable full-repo mounts via
- * PI_AGENTS_REPO_DIR and HANGAR_DIR.
- *
- * On local dev, git discovery works directly.
- */
-function resolveGitInfo(filePath: string): { gitRoot: string; relPath: string } | null {
-  const piAgentsRepo = process.env.PI_AGENTS_REPO_DIR
-  const hangarDir = process.env.HANGAR_DIR
-  const agentsDir = (process.env.AGENTS_DIR ?? '/data/agents').replace(/\/$/, '')
-  const chartersDir = (process.env.CHARTERS_DIR ?? '/data/charters').replace(/\/$/, '')
-
-  const norm = filePath.replace(/\/$/, '')
-
-  // Read-only agents subdir → map to full pi_agents repo
-  if (piAgentsRepo && norm.startsWith(agentsDir + '/')) {
-    return { gitRoot: piAgentsRepo, relPath: path.join('agents', path.basename(norm)) }
-  }
-  // Read-only charters subdir → map to full pi_agents repo
-  if (piAgentsRepo && norm.startsWith(chartersDir + '/')) {
-    return { gitRoot: piAgentsRepo, relPath: path.join('charters', path.basename(norm)) }
-  }
-  // File already inside the full pi_agents repo mount
-  if (piAgentsRepo && norm.startsWith(piAgentsRepo + '/')) {
-    return { gitRoot: piAgentsRepo, relPath: path.relative(piAgentsRepo, norm) }
-  }
-  // Hangar repo
-  if (hangarDir && norm.startsWith(hangarDir + '/')) {
-    return { gitRoot: hangarDir, relPath: path.relative(hangarDir, norm) }
-  }
-
-  // Local dev fallback: discover git root from the file's directory
+function fail(status: number, message: string): never {
+  throw new CleanupError(status, message)
+}
+function validateName(name: string, label = 'name'): void {
+  if (
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    !/^-?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    path.isAbsolute(name)
+  )
+    fail(400, `Invalid ${label}`)
+}
+function repoRoot(source: CatalogSource): string | null {
+  return source === 'hangar'
+    ? (process.env.HANGAR_DIR ?? null)
+    : (process.env.PI_AGENTS_REPO_DIR ?? null)
+}
+function publicPath(source: CatalogSource, relative: string): PublicRepoPath {
+  return { repo: source, path: relative.split(path.sep).join('/') }
+}
+function isContainedRelative(relative: string): boolean {
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  )
+}
+interface InternalTarget {
+  repo: CatalogSource
+  root: string
+  relative: string
+  absolute: string
+}
+function validateTarget(source: CatalogSource, relative: string): InternalTarget {
+  const configured = repoRoot(source)
+  if (!configured) fail(409, `Repository ${source} is not writable`)
+  let root: string
   try {
-    const dir = fs.statSync(filePath).isDirectory() ? filePath : path.dirname(filePath)
-    const gitRoot = execSync(`git -C "${dir}" rev-parse --show-toplevel`, {
-      encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim()
-    return { gitRoot, relPath: path.relative(gitRoot, filePath) }
+    root = fs.realpathSync(configured)
   } catch {
-    return null
+    fail(409, `Repository ${source} is unavailable`)
   }
+  const absolute = path.resolve(root, relative)
+  const rel = path.relative(root, absolute)
+  if (!isContainedRelative(rel)) fail(409, 'Target escapes repository')
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(absolute)
+  } catch {
+    fail(409, `Target is missing: ${relative}`)
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) fail(409, `Unsafe target: ${relative}`)
+  let real: string
+  try {
+    real = fs.realpathSync(absolute)
+  } catch {
+    fail(409, `Cannot resolve target: ${relative}`)
+  }
+  const realRel = path.relative(root, real)
+  if (!isContainedRelative(realRel)) fail(409, 'Target escapes repository')
+  return { repo: source, root, relative: rel, absolute: real }
 }
-
-/** All agent names referenced across all charters, grouped by charter name. */
-function buildCharterAgentMap(): Map<string, Set<string>> {
-  const result = new Map<string, Set<string>>()
-  for (const dir of getChartersDirs()) {
-    let files: string[]
-    try { files = fs.readdirSync(dir) } catch { continue }
-    for (const file of files) {
-      if (!file.endsWith('.yaml') || file.includes('.bak.')) continue
-      try {
-        const raw = fs.readFileSync(path.join(dir, file), 'utf-8')
-        const parsed = yaml.load(raw) as Record<string, unknown>
-        const name = file.replace('.yaml', '')
-        const agents = new Set<string>()
-        for (const m of (parsed?.members as Record<string, unknown>[] | undefined) ?? []) {
-          if (m.agent) agents.add(String(m.agent))
-        }
-        for (const s of (parsed?.steps as Record<string, unknown>[] | undefined) ?? []) {
-          if (s.agent) agents.add(String(s.agent))
-        }
-        result.set(name, agents)
-      } catch { /* skip malformed */ }
-    }
+function visibleRecord(name: string): CharterSourceRecord {
+  validateName(name, 'charter name')
+  const record = resolveVisibleCharters().find((item) => item.name === name)
+  if (!record) fail(404, 'Charter not found')
+  return record
+}
+function references(record: CharterSourceRecord): Set<string> {
+  const raw = record.parsed.parsed
+  const rows =
+    record.parsed.kind === 'chain'
+      ? Array.isArray(raw.members)
+        ? raw.members
+        : Array.isArray(raw.steps)
+          ? raw.steps
+          : []
+      : Array.isArray(raw.members)
+        ? raw.members
+        : []
+  const result = new Set<string>()
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    const item = row as Record<string, unknown>
+    const value =
+      typeof item.agent === 'string' && item.agent.trim()
+        ? item.agent
+        : typeof item.name === 'string' && item.name.trim()
+          ? item.name
+          : null
+    if (value) result.add(value.trim().replace(/\.md$/, ''))
   }
   return result
 }
-
-export interface AgentInfo {
-  name: string
-  filePath: string
-  gitRoot: string | null
-  repoRelPath: string | null
-  repoName: string | null   // short name shown in UI (e.g. "pi_agents", "hangar")
-  usedByOthers: string[]
+function agentTarget(name: string): InternalTarget | null {
+  const definition = getAgent(name)
+  if (!definition) return null
+  const hangar = process.env.HANGAR_DIR ? path.resolve(process.env.HANGAR_DIR) : null
+  const pi = process.env.PI_AGENTS_REPO_DIR ? path.resolve(process.env.PI_AGENTS_REPO_DIR) : null
+  const file = path.resolve(definition.filePath)
+  const hangarRelative = hangar ? path.relative(hangar, file) : ''
+  const piRelative = pi ? path.relative(pi, file) : ''
+  if (hangar && isContainedRelative(hangarRelative)) return validateTarget('hangar', hangarRelative)
+  if (pi && isContainedRelative(piRelative)) return validateTarget('pi_agents', piRelative)
+  return null
 }
-
-export interface CharterFileInfo {
-  filePath: string
-  gitRoot: string | null
-  repoRelPath: string | null
-  repoName: string | null
+interface CleanupPlan {
+  preview: CharterDeletionPreview
+  charter: InternalTarget
+  agents: Map<string, InternalTarget>
 }
-
-export interface CharterDeletableInfo {
-  runCount: number
-  uniqueAgents: AgentInfo[]
-  sharedAgents: AgentInfo[]
-  charterFile: CharterFileInfo | null
-}
-
-function repoName(gitRoot: string | null): string | null {
-  return gitRoot ? path.basename(gitRoot) : null
-}
-
-export function getCharterDeletableInfo(charterName: string): CharterDeletableInfo {
-  const { total: runCount } = listRuns({ charter: charterName, limit: 1 })
-
-  const charterAgentMap = buildCharterAgentMap()
-  const targetAgents = charterAgentMap.get(charterName) ?? new Set<string>()
-
-  const agentUsage = new Map<string, string[]>()
-  for (const [charter, agents] of charterAgentMap) {
-    if (charter === charterName) continue
-    for (const agent of agents) {
-      if (!agentUsage.has(agent)) agentUsage.set(agent, [])
-      agentUsage.get(agent)!.push(charter)
+function buildPlan(charterName: string): CleanupPlan {
+  const selected = visibleRecord(charterName)
+  if (!selected.repoRelativePath) fail(409, 'Charter is not mappable')
+  const charter = validateTarget(selected.source, selected.repoRelativePath)
+  const targetReferences = references(selected)
+  const allRecords = collectCharterSourceRecords()
+  const exclusiveAgents: PublicAgentCandidate[] = [],
+    sharedAgents: PublicSharedAgent[] = [],
+    agents = new Map<string, InternalTarget>()
+  for (const name of [...targetReferences].sort()) {
+    const otherReferences = allRecords
+      .filter((record) => record.readPath !== selected.readPath && references(record).has(name))
+      .map((record) => `${record.name} (${record.source})`)
+    const target = agentTarget(name)
+    if (otherReferences.length) sharedAgents.push({ name, usedByOthers: otherReferences })
+    else if (target) {
+      agents.set(name, target)
+      exclusiveAgents.push({ name, file: publicPath(target.repo, target.relative) })
     }
   }
-
-  const uniqueAgents: AgentInfo[] = []
-  const sharedAgents: AgentInfo[] = []
-
-  for (const agentName of targetAgents) {
-    const agentDef = getAgent(agentName)
-    const filePath = agentDef?.filePath ?? ''
-    const gitInfo = filePath ? resolveGitInfo(filePath) : null
-    const usedByOthers = agentUsage.get(agentName) ?? []
-
-    const info: AgentInfo = {
-      name: agentName,
-      filePath,
-      gitRoot: gitInfo?.gitRoot ?? null,
-      repoRelPath: gitInfo?.relPath ?? null,
-      repoName: repoName(gitInfo?.gitRoot ?? null),
-      usedByOthers,
-    }
-    if (usedByOthers.length === 0) uniqueAgents.push(info)
-    else sharedAgents.push(info)
+  const charterFile = publicPath(charter.repo, charter.relative)
+  return {
+    charter,
+    agents,
+    preview: {
+      runCount: getCharterRunCount(charterName),
+      charterFile,
+      exclusiveAgents,
+      sharedAgents,
+      deletable: true,
+    },
   }
-
-  uniqueAgents.sort((a, b) => a.name.localeCompare(b.name))
-  sharedAgents.sort((a, b) => a.name.localeCompare(b.name))
-
-  // Charter YAML
-  let charterFile: CharterFileInfo | null = null
-  for (const dir of getChartersDirs()) {
-    const fp = path.join(dir, `${charterName}.yaml`)
-    if (fs.existsSync(fp)) {
-      const gitInfo = resolveGitInfo(fp)
-      charterFile = {
-        filePath: fp,
-        gitRoot: gitInfo?.gitRoot ?? null,
-        repoRelPath: gitInfo?.relPath ?? null,
-        repoName: repoName(gitInfo?.gitRoot ?? null),
-      }
-      break
+}
+export function getCharterDeletableInfo(
+  charterName: string
+): CharterDeletionPreview & { charter: PublicRepoPath; uniqueAgents: PublicAgentCandidate[] } {
+  const preview = buildPlan(charterName).preview
+  return { ...preview, charter: preview.charterFile, uniqueAgents: preview.exclusiveAgents }
+}
+function gitArgs(root: string, args: string[]): string[] {
+  return [
+    '-c',
+    `safe.directory=${root}`,
+    '-c',
+    'user.name=Hangar Web',
+    '-c',
+    'user.email=hangar@local',
+    '-C',
+    root,
+    ...args,
+  ]
+}
+function git(root: string, args: string[]): string {
+  return execFileSync('git', gitArgs(root, args), {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+}
+function ensureClean(target: InternalTarget): void {
+  let output: string
+  try {
+    output = git(target.root, ['status', '--porcelain=v1', '--', target.relative])
+  } catch {
+    fail(409, `Cannot inspect ${target.relative}`)
+  }
+  if (output.trim()) fail(409, `Cleanup target has caller changes: ${target.relative}`)
+}
+function executeRepo(
+  repo: CatalogSource,
+  root: string,
+  targets: InternalTarget[],
+  message: string
+): CleanupRepoResult {
+  const relative = [...new Set(targets.map((item) => item.relative))].sort()
+  const result: CleanupRepoResult = { repo, success: false }
+  try {
+    git(root, ['rm', '--', ...relative])
+  } catch (error) {
+    return {
+      ...result,
+      phase: 'remove',
+      error: error instanceof Error ? error.message : String(error),
     }
   }
-
-  return { runCount, uniqueAgents, sharedAgents, charterFile }
+  try {
+    git(root, ['commit', '--only', '-m', message, '--', ...relative])
+    const sha = git(root, ['rev-parse', 'HEAD']).trim()
+    return { repo, success: true, sha }
+  } catch (error) {
+    let rollbackSucceeded = false
+    try {
+      git(root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...relative])
+      rollbackSucceeded = true
+    } catch {
+      rollbackSucceeded = false
+    }
+    return {
+      ...result,
+      phase: 'commit',
+      rollbackSucceeded,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
 }
-
-export interface GitResult {
-  repo: string
-  success: boolean
-  sha?: string
-  error?: string
-}
-
 export interface CleanupOptions {
   deleteAgents: string[]
-  deleteCharterYaml: boolean
   commitMessage: string
 }
-
-export interface CleanupResult {
-  deletedRuns: boolean
-  gitResults: GitResult[]
-  errors: string[]
-}
-
-export function executeCleanup(charterName: string, options: CleanupOptions): CleanupResult {
-  const { deleteAgents, deleteCharterYaml, commitMessage } = options
-  const result: CleanupResult = { deletedRuns: false, gitResults: [], errors: [] }
-
-  // 1. Delete run artifacts (not git-controlled)
-  const runsDir = path.join(getTeamsDir(), charterName)
+export function executeCleanup(charterName: string, options: CleanupOptions): CharterCleanupResult {
+  validateName(charterName, 'charter name')
+  if (
+    !options ||
+    !Array.isArray(options.deleteAgents) ||
+    typeof options.commitMessage !== 'string' ||
+    !options.commitMessage.trim() ||
+    options.commitMessage.length > 500
+  )
+    fail(400, 'Invalid cleanup request')
+  const plan = buildPlan(charterName)
+  const selected = new Set<string>()
+  for (const name of options.deleteAgents) {
+    if (typeof name !== 'string') fail(400, 'Invalid agent')
+    validateName(name, 'agent')
+    if (selected.has(name) || !plan.agents.has(name))
+      fail(409, `Stale or shared agent selection: ${name}`)
+    selected.add(name)
+  }
+  const targets = [plan.charter, ...[...selected].map((name) => plan.agents.get(name)!)]
+  for (const target of targets) ensureClean(target)
+  const groups = new Map<
+    string,
+    { repo: CatalogSource; root: string; targets: InternalTarget[]; mandatory: boolean }
+  >()
+  for (const target of targets) {
+    const key = `${target.repo}:${target.root}`
+    const group = groups.get(key) ?? {
+      repo: target.repo,
+      root: target.root,
+      targets: [],
+      mandatory: false,
+    }
+    group.targets.push(target)
+    if (target.absolute === plan.charter.absolute) group.mandatory = true
+    groups.set(key, group)
+  }
+  const ordered = [...groups.values()].sort(
+    (a, b) => Number(a.mandatory) - Number(b.mandatory) || a.repo.localeCompare(b.repo)
+  )
+  const gitResults: CleanupRepoResult[] = []
+  for (const group of ordered) {
+    const outcome = executeRepo(group.repo, group.root, group.targets, options.commitMessage)
+    gitResults.push(outcome)
+    if (!outcome.success)
+      return {
+        success: false,
+        deletedRuns: false,
+        gitResults,
+        errors: [outcome.error ?? 'Git operation failed'],
+        partial: gitResults.some((item) => item.success),
+      }
+  }
+  let deletedRuns = false
   try {
-    if (fs.existsSync(runsDir)) {
-      fs.rmSync(runsDir, { recursive: true, force: true })
-      result.deletedRuns = true
-    } else {
-      result.deletedRuns = true // already gone
+    fs.rmSync(path.join(process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams', charterName), {
+      recursive: true,
+      force: true,
+    })
+    deletedRuns = true
+  } catch (error) {
+    return {
+      success: false,
+      deletedRuns: false,
+      gitResults,
+      errors: [error instanceof Error ? error.message : String(error)],
+      partial: true,
     }
-  } catch (err) {
-    result.errors.push(`Failed to delete runs: ${err}`)
-    return result
   }
-
-  if (deleteAgents.length === 0 && !deleteCharterYaml) return result
-
-  // 2. Collect git-tracked files to remove, grouped by repo root
-  const info = getCharterDeletableInfo(charterName)
-  const allAgents = [...info.uniqueAgents, ...info.sharedAgents]
-  const repoFiles = new Map<string, string[]>()  // gitRoot → [repoRelPath]
-
-  for (const agentName of deleteAgents) {
-    const agentInfo = allAgents.find((a) => a.name === agentName)
-    if (!agentInfo?.gitRoot || !agentInfo.repoRelPath) {
-      result.errors.push(`Agent "${agentName}": could not resolve git repo, skipped`)
-      continue
-    }
-    if (!repoFiles.has(agentInfo.gitRoot)) repoFiles.set(agentInfo.gitRoot, [])
-    repoFiles.get(agentInfo.gitRoot)!.push(agentInfo.repoRelPath)
-  }
-
-  if (deleteCharterYaml && info.charterFile?.gitRoot && info.charterFile.repoRelPath) {
-    const root = info.charterFile.gitRoot
-    if (!repoFiles.has(root)) repoFiles.set(root, [])
-    repoFiles.get(root)!.push(info.charterFile.repoRelPath)
-  }
-
-  // 3. git rm + commit per repo
-  for (const [gitRoot, files] of repoFiles) {
-    const gitResult: GitResult = { repo: path.basename(gitRoot), success: false }
-    try {
-      const fileArgs = files.map((f) => `"${f}"`).join(' ')
-      // Pass safe.directory so Docker containers (often running as root) can
-      // operate on bind-mounted repos owned by a different UID.
-      const safeDir = `-c safe.directory="${gitRoot}"`
-      execSync(`git ${safeDir} -C "${gitRoot}" rm ${fileArgs}`, {
-        encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'],
-      })
-      // Supply committer identity in case the container has no ~/.gitconfig.
-      const identity = `-c user.name="Hangar Web" -c user.email="hangar@local"`
-      const out = execSync(
-        `git ${safeDir} ${identity} -C "${gitRoot}" commit -m "${commitMessage.replace(/"/g, '\\"')}"`,
-        { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-      )
-      gitResult.sha = out.match(/\[.+ ([a-f0-9]+)\]/)?.[1]
-      gitResult.success = true
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : String(err)
-      // execSync includes stdout/stderr in the Error; extract the git error line.
-      const gitMsg = raw.split('\n').find((l) => l.startsWith('error:') || l.startsWith('fatal:')) ?? raw
-      gitResult.error = gitMsg
-      result.errors.push(`Git (${path.basename(gitRoot)}): ${gitMsg}`)
-    }
-    result.gitResults.push(gitResult)
-  }
-
-  return result
+  return { success: true, deletedRuns, gitResults, errors: [] }
 }

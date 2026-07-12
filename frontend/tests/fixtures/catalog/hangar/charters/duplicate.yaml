@@ -1,0 +1,5 @@
+kind: team
+description: Hangar wins
+members:
+  - agent: exclusive
+  - agent: shared

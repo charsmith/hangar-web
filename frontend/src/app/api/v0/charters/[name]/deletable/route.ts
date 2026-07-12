@@ -1,35 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCharterDeletableInfo } from '@/lib/data/cleanup'
-
 export const dynamic = 'force-dynamic'
-
-export function GET(
-  _req: NextRequest,
+function safeName(name: string): boolean {
+  return (
+    !!name &&
+    name !== '.' &&
+    name !== '..' &&
+    /^-?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) &&
+    !name.includes('/') &&
+    !name.includes('\\')
+  )
+}
+function errorStatus(error: unknown): number {
+  return typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof error.status === 'number'
+    ? error.status
+    : 500
+}
+export async function GET(
+  _request: NextRequest,
   { params }: { params: Promise<{ name: string }> }
-) {
-  return params.then(({ name }) => {
-    try {
-      const info = getCharterDeletableInfo(name)
-      // Strip internal file paths from the client response
-      return NextResponse.json({
-        runCount: info.runCount,
-        uniqueAgents: info.uniqueAgents.map((a) => ({
-          name: a.name,
-          repoName: a.repoName,
-          canDelete: !!a.gitRoot,
-          usedByOthers: a.usedByOthers,
-        })),
-        sharedAgents: info.sharedAgents.map((a) => ({
-          name: a.name,
-          usedByOthers: a.usedByOthers,
-        })),
-        hasCharterFile: !!info.charterFile,
-        charterRepoName: info.charterFile?.repoName ?? null,
-        canDeleteCharter: !!info.charterFile?.gitRoot,
-      })
-    } catch (err) {
-      console.error('[deletable]', err)
-      return NextResponse.json({ error: 'Failed to load deletable info' }, { status: 500 })
-    }
-  })
+): Promise<NextResponse> {
+  const { name } = await params
+  if (!safeName(name)) return NextResponse.json({ error: 'Invalid charter name' }, { status: 400 })
+  try {
+    return NextResponse.json(getCharterDeletableInfo(name))
+  } catch (error) {
+    const status = errorStatus(error)
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Failed to load deletion preview' },
+      { status }
+    )
+  }
 }
