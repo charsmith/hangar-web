@@ -130,11 +130,17 @@ function agentTarget(name: string): InternalTarget | null {
   if (!definition) return null
   const hangar = process.env.HANGAR_DIR ? path.resolve(process.env.HANGAR_DIR) : null
   const pi = process.env.PI_AGENTS_REPO_DIR ? path.resolve(process.env.PI_AGENTS_REPO_DIR) : null
+  const configuredAgents = path.resolve(process.env.AGENTS_DIR ?? '/data/agents')
   const file = path.resolve(definition.filePath)
   const hangarRelative = hangar ? path.relative(hangar, file) : ''
   const piRelative = pi ? path.relative(pi, file) : ''
+  const catalogRelative = path.relative(configuredAgents, file)
   if (hangar && isContainedRelative(hangarRelative)) return validateTarget('hangar', hangarRelative)
   if (pi && isContainedRelative(piRelative)) return validateTarget('pi_agents', piRelative)
+  // Docker exposes AGENTS_DIR as a narrow read-only catalog mount. Map files
+  // selected from that view back to the writable full pi_agents repository.
+  if (pi && isContainedRelative(catalogRelative))
+    return validateTarget('pi_agents', path.join('agents', catalogRelative))
   return null
 }
 interface CleanupPlan {

@@ -99,6 +99,27 @@ describe('safe source-qualified cleanup planning and execution', () => {
     expect(serialized).toContain('charters/duplicate.yaml')
   })
 
+  it('maps agents from a narrow read-only catalog mount to the writable pi_agents repo', async () => {
+    fs.writeFileSync(
+      path.join(piAgents, 'charters/narrow-only.yaml'),
+      'kind: team\nmembers:\n  - agent: narrow-only\n'
+    )
+    fs.writeFileSync(path.join(piAgents, 'agents/narrow-only.md'), '# Narrow-only agent\n')
+    const catalogAgents = path.join(root, 'mounted-agents')
+    fs.cpSync(path.join(piAgents, 'agents'), catalogAgents, { recursive: true })
+    process.env.AGENTS_DIR = catalogAgents
+    const { getCharterDeletableInfo } = await cleanup()
+    const preview = getCharterDeletableInfo('narrow-only') as Record<string, unknown>
+    expect(preview).toMatchObject({
+      exclusiveAgents: [
+        {
+          name: 'narrow-only',
+          file: { repo: 'pi_agents', path: 'agents/narrow-only.md' },
+        },
+      ],
+    })
+  })
+
   it.each(['../duplicate', 'nested/name', '/absolute', '.', ''])(
     'rejects unsafe name %j before mutation',
     async (name) => {
