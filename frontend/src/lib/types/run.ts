@@ -1,5 +1,6 @@
 export type TeamState = 'starting' | 'running' | 'suspended' | 'completed' | 'failed' | 'killed'
-export type ProducerOutcome = 'success' | 'rejected' | 'completed' | 'error' | 'partial' | 'running'
+export type ProducerOutcome =
+  'success' | 'rejected' | 'completed' | 'error' | 'partial' | 'running' | 'delivery_failed'
 /** @deprecated use ProducerOutcome */
 export type RunOutcome = ProducerOutcome
 export type DisplayStatus = TeamState | 'partial' | 'rejected'
@@ -58,6 +59,19 @@ export interface RunUsage {
   total?: RunUsageTotals
   per_agent: AgentUsage[]
 }
+export type WorktreeDisposition =
+  'merged' | 'no_changes' | 'uncommitted' | 'unmerged' | 'teardown_failed' | 'rejected'
+export type TeardownFailureStage =
+  | 'status'
+  | 'commit_scan'
+  | 'target_head'
+  | 'fast_forward_check'
+  | 'merge'
+  | 'containment'
+  | 'worktree_remove'
+  | 'branch_delete'
+  | 'rejection_remove'
+  | 'rejection_rename'
 export interface WorktreeInfo {
   kind?: string
   memberName?: string
@@ -66,6 +80,22 @@ export interface WorktreeInfo {
   branch?: string
   base?: string
   commits?: { hash: string; subject: string }[]
+  branch_disposition?: WorktreeDisposition
+  retained_branch?: string
+  merge_evidence?: {
+    base: string
+    targetHead: string
+    deliveredCommits: string[]
+    containedCommits: string[]
+  }
+  no_changes_evidence?: {
+    base: string
+    branchHead: string
+    statusPorcelain: ''
+    zeroCommitsVerified: true
+  }
+  teardown_error?: { stage: TeardownFailureStage; message: string }
+  resolve_hint?: string
   path?: string
   commit?: string
 }

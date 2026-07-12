@@ -104,6 +104,41 @@ describe('run filesystem compatibility and domain semantics', () => {
     expect(run.team_state).toBeUndefined()
   })
 
+  it('accepts delivery_failed manifests and treats them as failed results', async () => {
+    writeManifest(root, 'states', 'delivery-failed', {
+      charter: 'states',
+      kind: 'team',
+      run_id: 'delivery-failed',
+      task: 'delivery failed',
+      workDir: '/tmp',
+      started: '2026-07-11T10:00:00Z',
+      completed: '2026-07-11T10:05:00Z',
+      outcome: 'delivery_failed',
+      team_state: 'completed',
+      members: [],
+      worktrees: [
+        {
+          kind: 'shared',
+          branch_disposition: 'uncommitted',
+          retained_branch: 'charter/recovery',
+          teardown_error: { stage: 'status', message: 'dirty worktree' },
+        },
+      ],
+    })
+    const { getRun } = await data()
+    expect(getRun('states', 'delivery-failed')).toMatchObject({
+      status: 'completed',
+      result: 'failure',
+      outcome: 'delivery_failed',
+      worktrees: [
+        {
+          branch_disposition: 'uncommitted',
+          retained_branch: 'charter/recovery',
+        },
+      ],
+    })
+  })
+
   it('separates completed lifecycle from rejected and unknown results', async () => {
     const { getRun } = await data()
     expect(getRun('fixture-charter', 'current-rejected')).toMatchObject({

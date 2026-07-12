@@ -40,7 +40,7 @@ export function OutcomeBadge({
   const status: DisplayStatus =
     outcome === 'success' || outcome === 'completed'
       ? 'completed'
-      : outcome === 'error'
+      : outcome === 'error' || outcome === 'delivery_failed'
         ? 'failed'
         : (outcome ?? 'running')
   return <LifecycleBadge status={status} className={className} />

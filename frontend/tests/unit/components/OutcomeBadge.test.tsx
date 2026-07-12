@@ -54,6 +54,8 @@ describe('separate lifecycle and result badges', () => {
     expect(screen.getByText('completed')).toBeInTheDocument()
     view.rerender(<OutcomeBadge outcome="error" />)
     expect(screen.getByText('failed')).toBeInTheDocument()
+    view.rerender(<OutcomeBadge outcome="delivery_failed" />)
+    expect(screen.getByText('failed')).toBeInTheDocument()
   })
 
   it('renders completed plus rejected as two truthful badges rather than success', async () => {

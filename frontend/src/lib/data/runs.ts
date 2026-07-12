@@ -36,6 +36,7 @@ const OUTCOMES = new Set<ProducerOutcome>([
   'error',
   'partial',
   'running',
+  'delivery_failed',
 ])
 const STEP_STATES = new Set(['pending', 'running', 'stopped', 'waiting', 'done', 'error'])
 const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000
@@ -150,7 +151,7 @@ export function resolveDisplayStatus(
 ): DisplayStatus {
   if (manifest.kind === 'team' && manifest.team_state) return manifest.team_state
   if (manifest.outcome === 'success' || manifest.outcome === 'completed') return 'completed'
-  if (manifest.outcome === 'error') return 'failed'
+  if (manifest.outcome === 'error' || manifest.outcome === 'delivery_failed') return 'failed'
   if (manifest.outcome === 'running') return 'running'
   if (manifest.outcome === 'partial' || manifest.outcome === 'rejected') return manifest.outcome
   const session = resolveSessionDir(runDir)
@@ -172,7 +173,13 @@ export function resolveRunResult(
 ): RunResult {
   if (outcome === 'success' || outcome === 'completed') return 'success'
   if (outcome === 'rejected') return 'rejected'
-  if (outcome === 'error' || status === 'failed' || status === 'killed') return 'failure'
+  if (
+    outcome === 'error' ||
+    outcome === 'delivery_failed' ||
+    status === 'failed' ||
+    status === 'killed'
+  )
+    return 'failure'
   if (outcome === 'partial' || status === 'partial') return 'partial'
   return 'unknown'
 }
