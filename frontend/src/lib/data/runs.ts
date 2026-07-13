@@ -528,6 +528,13 @@ export function getRunTaskLedger(charter: string, runId: string): TaskLedger | n
   } catch {
     return null
   }
+  // Bare array — coordinator wrote [{...}, {...}] instead of the schema object.
+  // Treat the array itself as the subtasks list and apply unversioned heuristics.
+  if (Array.isArray(raw)) {
+    const subtasks = (raw as unknown[]).map((item, i) => normalizeUnversionedSubtask(item, i))
+    return { task: '', subtasks }
+  }
+
   if (!isRecord(raw)) return null
 
   const sv = raw['schema_version']
