@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { Play, Pause, RotateCcw, ChevronDown, ChevronUp } from 'lucide-react'
 import { format } from 'date-fns'
 import type { ComsEvent } from '@/lib/types/run'
@@ -19,34 +19,41 @@ function ExpandablePreview({
   onToggle: () => void
 }) {
   const innerRef = useRef<HTMLDivElement>(null)
-  const [fullHeight, setFullHeight] = useState(0)
-  const isTall = fullHeight > COLLAPSED_H
+  // Default true — show "Show more" immediately without any measurement.
+  // After first expansion, ResizeObserver may set this false for short content.
+  const [isTall, setIsTall] = useState(true)
 
-  // ResizeObserver fires after every layout change, including after
-  // MarkdownRenderer / syntax-highlighter finish painting their content.
+  // Only attach ResizeObserver after the user first expands the row.
   useEffect(() => {
+    if (!expanded) return
     const el = innerRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => setFullHeight(el.scrollHeight))
+    const measure = () => setIsTall(el.scrollHeight > COLLAPSED_H)
+    const ro = new ResizeObserver(measure)
     ro.observe(el)
-    setFullHeight(el.scrollHeight) // initial read
+    measure()
     return () => ro.disconnect()
-  }, [])
+  }, [expanded])
 
   return (
     <div className="mt-1.5">
-      <div
-        className="relative text-xs leading-relaxed bg-[oklch(0.15_0.010_250)] rounded-[var(--radius-md)] px-3 py-2 overflow-hidden transition-[max-height] duration-300 ease-in-out"
-        style={{ maxHeight: expanded ? fullHeight || 9999 : COLLAPSED_H }}
-      >
-        <div ref={innerRef}>
-          <MarkdownRenderer
-            content={content}
-            className="prose-p:text-[oklch(0.70_0.005_250)] prose-p:text-xs prose-p:my-0.5 prose-headings:text-xs prose-li:text-xs prose-li:my-0 prose-ul:my-0.5 prose-ol:my-0.5 prose-code:text-[10px]"
-          />
-        </div>
-        {!expanded && isTall && (
-          <div className="absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-[oklch(0.15_0.010_250)] to-transparent rounded-b-[var(--radius-md)] pointer-events-none" />
+      <div className="relative text-xs leading-relaxed bg-[oklch(0.15_0.010_250)] rounded-[var(--radius-md)] px-3 py-2 overflow-hidden">
+        {expanded ? (
+          <div ref={innerRef}>
+            <MarkdownRenderer
+              content={content}
+              className="prose-p:text-[oklch(0.70_0.005_250)] prose-p:text-xs prose-p:my-0.5 prose-headings:text-xs prose-li:text-xs prose-li:my-0 prose-ul:my-0.5 prose-ol:my-0.5 prose-code:text-[10px]"
+            />
+          </div>
+        ) : (
+          <>
+            <p className="line-clamp-3 text-[oklch(0.70_0.005_250)] whitespace-pre-wrap break-words">
+              {content}
+            </p>
+            {isTall && (
+              <div className="absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-[oklch(0.15_0.010_250)] to-transparent rounded-b-[var(--radius-md)] pointer-events-none" />
+            )}
+          </>
         )}
       </div>
       {isTall && (
@@ -120,7 +127,7 @@ function AgentPill({ name, dim }: { name: string; dim?: boolean }) {
   )
 }
 
-function ComsEventRow({
+const ComsEventRow = React.memo(function ComsEventRow({
   event,
   elapsed,
   isNew,
@@ -198,7 +205,7 @@ function ComsEventRow({
       </div>
     </div>
   )
-}
+})
 
 export function ComsPlayer({ events }: ComsPlayerProps) {
   const visible = events.filter((e) => VISIBLE_EVENTS.has(e.event))

@@ -17,7 +17,6 @@ import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
-import { JsonViewer } from '@/components/ui/JsonViewer'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import { formatTokens } from '@/lib/utils'
 import { ComsPlayer } from '@/components/runs/ComsPlayer'
@@ -319,9 +318,28 @@ interface RawTabProps {
   run: RunDetail
 }
 function RawTab({ run }: RawTabProps) {
+  let jsonText: string
+  try {
+    jsonText = JSON.stringify(run, null, 2)
+  } catch {
+    jsonText = String(run)
+  }
+
   return (
-    <div className="mt-4">
-      <JsonViewer data={run} label="Raw manifest" />
+    <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] overflow-hidden">
+      <SyntaxHighlighter
+        language="json"
+        style={oneDark}
+        customStyle={{
+          margin: 0,
+          borderRadius: 0,
+          fontSize: '0.75rem',
+          maxHeight: '800px',
+          overflowY: 'auto',
+        }}
+      >
+        {jsonText}
+      </SyntaxHighlighter>
     </div>
   )
 }

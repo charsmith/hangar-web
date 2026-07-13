@@ -221,15 +221,19 @@ describe('redesigned tab structure', () => {
     expect(tabPanel).not.toHaveTextContent(run.task)
   })
 
-  it('Overview tab does NOT render a JsonViewer / "Raw manifest" section', async () => {
+  it('Overview tab does not render raw JSON', async () => {
     await renderPage()
     expect(screen.queryByText(/raw manifest/i)).not.toBeInTheDocument()
   })
 
-  it('Raw tab renders JsonViewer with "Raw manifest" label', async () => {
+  it('Raw tab renders JSON as a syntax-highlighted code block', async () => {
     await renderPage()
     await userEvent.click(screen.getByRole('tab', { name: 'Raw' }))
-    expect(screen.getByText(/raw manifest/i)).toBeInTheDocument()
+    // react-syntax-highlighter is mocked: Prism → <pre>{children}</pre>
+    // So the serialized JSON lands inside a <pre> element
+    const pre = document.querySelector('pre')
+    expect(pre).toBeInTheDocument()
+    expect(pre?.textContent).toContain('"charter"')
   })
 
   it('Coms tab shows SkeletonCard while session is loading', async () => {
