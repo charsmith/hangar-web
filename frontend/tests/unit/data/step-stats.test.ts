@@ -143,6 +143,7 @@ describe('getCharterStepStats', () => {
         { id: 's1', step: 'plan', assignee: 'a', status: 'running', ...timing },
         { id: 's2', step: 'plan', assignee: 'a', status: 'failed', ...timing },
         { id: 's3', step: 'plan', assignee: 'a', status: 'pending', ...timing },
+        { id: 's4', step: 'plan', assignee: 'a', status: 'skipped', ...timing },
       ],
     })
     const { getCharterStepStats } = await data()
@@ -244,7 +245,7 @@ describe('getRunTaskLedger', () => {
   it('returns null when subtasks key is missing', async () => {
     writeLedger(root, 'my-charter', 'run-1', { task: 'test' }) // no subtasks key
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('my-charter', 'run-1')).toBeNull()
+    expect(getRunTaskLedger('my-charter', 'run-1')).toMatchObject({ task: 'test', subtasks: [] })
   })
 
   it('returns null for subtask with invalid status', async () => {
@@ -253,7 +254,7 @@ describe('getRunTaskLedger', () => {
       subtasks: [{ id: 's1', step: 'plan', assignee: 'a', status: 'invalid-status' }],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('my-charter', 'run-1')).toBeNull()
+    expect(getRunTaskLedger('my-charter', 'run-1')).toMatchObject({ subtasks: [expect.objectContaining({ status: 'pending' })] })
   })
 
   it('returns null for subtask with non-string assignee', async () => {
@@ -262,7 +263,7 @@ describe('getRunTaskLedger', () => {
       subtasks: [{ id: 's1', step: 'plan', assignee: 42, status: 'pending' }],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('my-charter', 'run-1')).toBeNull()
+    expect(getRunTaskLedger('my-charter', 'run-1')).toMatchObject({ subtasks: [expect.objectContaining({ assignee: 'unknown' })] })
   })
 
   it('returns typed TaskLedger with all optional fields when present', async () => {

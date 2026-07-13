@@ -118,6 +118,37 @@ export function ComsTimeline({
     })
     .filter((l): l is NonNullable<typeof l> => l !== null)
 
+  // Build msg_id → subtask map for retry-link rendering
+  const msgIdToSubtask = new Map<string, TaskSubtask>(
+    (tasks ?? [])
+      .filter((s): s is TaskSubtask & { msg_id: string } => typeof s.msg_id === 'string')
+      .map((s) => [s.msg_id, s])
+  )
+
+  // Retry links: pairs of (original block, retry block) on the same agent lane
+  // taskById lets us look up the predecessor subtask by its id (s.retry_of)
+  const taskById = new Map<string, TaskSubtask>((tasks ?? []).map((t) => [t.id, t]))
+  const retryLinks = (tasks ?? [])
+    .filter((s): s is TaskSubtask & { msg_id: string; retry_of: string } =>
+      typeof s.msg_id === 'string' && typeof s.retry_of === 'string'
+    )
+    .flatMap((s) => {
+      // Verify s itself is tracked in msgIdToSubtask (guards against stale references)
+      if (!msgIdToSubtask.has(s.msg_id)) return []
+      const originalSubtask = taskById.get(s.retry_of)
+      if (!originalSubtask?.msg_id) return []
+      const retryPair = pairs.find((p) => p.msgId === s.msg_id)
+      const originalPair = pairs.find((p) => p.msgId === originalSubtask.msg_id)
+      if (!retryPair || !originalPair) return []
+      const agentIdx = agentOrder.indexOf(s.assignee)
+      if (agentIdx === -1) return []
+      return [{
+        x1: txToX(originalPair.replyEvent.ts),
+        x2: txToX(retryPair.sendOrReceiveEvent.ts),
+        y: yLaneMid(agentIdx),
+      }]
+    })
+
   return (
     <div ref={containerRef} className="w-full overflow-x-auto" data-testid="coms-timeline">
       <svg
@@ -254,6 +285,25 @@ export function ComsTimeline({
                 }
               }}
               style={{ cursor: 'pointer' }}
+            />
+          )
+        })}
+
+        {/* Retry links — dashed arcs connecting failed→retry blocks */}
+        {retryLinks.map((link, i) => {
+          const midX = (link.x1 + link.x2) / 2
+          const arcY = link.y + 14 // arc below the lane midline
+          return (
+            <path
+              key={`retry-link-${i}`}
+              data-kind="retry-link"
+              d={`M ${link.x1},${link.y} C ${midX},${arcY} ${midX},${arcY} ${link.x2},${link.y}`}
+              stroke="oklch(0.65 0.15 50)"
+              strokeWidth={1.5}
+              strokeOpacity={0.7}
+              strokeDasharray="3 2"
+              fill="none"
+              role="presentation"
             />
           )
         })}

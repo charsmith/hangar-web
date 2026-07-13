@@ -425,29 +425,6 @@ export function getRunSessionMd(
     return null
   }
 }
-// ── Task ledger validation ───────────────────────────────────────────────────
-
-const VALID_SUBTASK_STATUSES = new Set<string>(['pending', 'running', 'done', 'failed'])
-
-function isTaskSubtask(value: unknown): value is TaskSubtask {
-  if (!isRecord(value)) return false
-  if (typeof value.id !== 'string') return false
-  if (typeof value.step !== 'string') return false
-  if (typeof value.assignee !== 'string') return false
-  if (typeof value.status !== 'string' || !VALID_SUBTASK_STATUSES.has(value.status)) return false
-  if (value.msg_id !== undefined && typeof value.msg_id !== 'string') return false
-  if (value.started_at !== undefined && typeof value.started_at !== 'string') return false
-  if (value.completed_at !== undefined && typeof value.completed_at !== 'string') return false
-  return true
-}
-
-function isTaskLedger(raw: unknown): raw is TaskLedger {
-  if (!isRecord(raw)) return false
-  if (typeof raw.task !== 'string') return false
-  if (!Array.isArray(raw.subtasks)) return false
-  return raw.subtasks.every(isTaskSubtask)
-}
-
 function percentile(sortedValues: number[], p: number): number {
   if (sortedValues.length === 0) return 0
   const index = (p / 100) * (sortedValues.length - 1)
@@ -458,18 +435,123 @@ function percentile(sortedValues: number[], p: number): number {
   return sortedValues[lower] * (1 - frac) + sortedValues[upper] * frac
 }
 
+// ── Task ledger — schema-version-aware parsing ───────────────────────────────────────────────────
+
+const VALID_V1_STATUSES = new Set<string>(['pending', 'running', 'done', 'failed', 'skipped'])
+
+const STATUS_MAP: Record<string, TaskSubtask['status']> = {
+  done: 'done',
+  complete: 'done',
+  completed: 'done',
+  complete_pass: 'done',
+  completed_pass: 'done',
+  completed_no_usable_response: 'done',
+  failed: 'failed',
+  blocked: 'failed',
+  running: 'running',
+  in_progress: 'running',
+  skipped: 'skipped',
+  not_needed: 'skipped',
+}
+
+function normalizeStatus(raw: unknown): TaskSubtask['status'] {
+  return (typeof raw === 'string' ? STATUS_MAP[raw] : undefined) ?? 'pending'
+}
+
+function firstStringOf(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === 'string') return v
+  }
+  return undefined
+}
+
+function firstArray(...values: unknown[]): unknown[] | undefined {
+  for (const v of values) {
+    if (Array.isArray(v)) return v
+  }
+  return undefined
+}
+
+function normalizeUnversionedSubtask(value: unknown, index: number): TaskSubtask {
+  const rec: Record<string, unknown> = isRecord(value) ? value : {}
+  const id = typeof rec['id'] === 'string' ? rec['id'] : String(index)
+  const step = firstStringOf(rec['step'], rec['name'], rec['title'], rec['scope']) ?? 'Step'
+  const assignee = firstStringOf(rec['assignee'], rec['agent'], rec['role']) ?? 'unknown'
+  const status = normalizeStatus(rec['status'])
+  const result: TaskSubtask = { id, step, assignee, status }
+  if (typeof rec['msg_id'] === 'string') result.msg_id = rec['msg_id']
+  if (typeof rec['started_at'] === 'string') result.started_at = rec['started_at']
+  if (typeof rec['completed_at'] === 'string') result.completed_at = rec['completed_at']
+  if (typeof rec['retry_of'] === 'string') result.retry_of = rec['retry_of']
+  return result
+}
+
+function normalizeUnversioned(raw: Record<string, unknown>): TaskLedger {
+  const task = typeof raw['task'] === 'string' ? raw['task'] : ''
+  const rawItems = firstArray(raw['subtasks'], raw['steps'], raw['tasks']) ?? []
+  const subtasks = rawItems.map((item, i) => normalizeUnversionedSubtask(item, i))
+  return { task, subtasks }
+}
+
+function validateV1Subtask(value: unknown): TaskSubtask | null {
+  if (!isRecord(value)) return null
+  if (typeof value['id'] !== 'string') return null
+  if (typeof value['step'] !== 'string') return null
+  if (typeof value['assignee'] !== 'string') return null
+  if (typeof value['status'] !== 'string' || !VALID_V1_STATUSES.has(value['status'])) return null
+  if (value['msg_id'] !== undefined && typeof value['msg_id'] !== 'string') return null
+  if (value['started_at'] !== undefined && typeof value['started_at'] !== 'string') return null
+  if (value['completed_at'] !== undefined && typeof value['completed_at'] !== 'string') return null
+  if (value['retry_of'] !== undefined && typeof value['retry_of'] !== 'string') return null
+  const subtask: TaskSubtask = {
+    id: value['id'] as string,
+    step: value['step'] as string,
+    assignee: value['assignee'] as string,
+    status: value['status'] as TaskSubtask['status'],
+  }
+  if (typeof value['msg_id'] === 'string') subtask.msg_id = value['msg_id']
+  if (typeof value['started_at'] === 'string') subtask.started_at = value['started_at']
+  if (typeof value['completed_at'] === 'string') subtask.completed_at = value['completed_at']
+  if (typeof value['retry_of'] === 'string') subtask.retry_of = value['retry_of']
+  return subtask
+}
+
 export function getRunTaskLedger(charter: string, runId: string): TaskLedger | null {
+  let raw: unknown
   try {
-    const raw = JSON.parse(
+    raw = JSON.parse(
       fs.readFileSync(
         path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), 'task-ledger.json'),
         'utf8'
       )
-    ) as unknown
-    return isTaskLedger(raw) ? raw : null
+    )
   } catch {
     return null
   }
+  if (!isRecord(raw)) return null
+
+  const sv = raw['schema_version']
+
+  if (sv === undefined) {
+    // Unversioned legacy — apply heuristics
+    return normalizeUnversioned(raw)
+  }
+
+  if (sv === 1) {
+    // V1 strict validation
+    if (typeof raw['task'] !== 'string') return null
+    if (!Array.isArray(raw['subtasks'])) return null
+    const subtasks: TaskSubtask[] = []
+    for (const item of raw['subtasks']) {
+      const subtask = validateV1Subtask(item)
+      if (subtask === null) return null
+      subtasks.push(subtask)
+    }
+    return { task: raw['task'], subtasks }
+  }
+
+  // Unknown schema_version (> 1 or unrecognised type) — refuse to parse
+  return null
 }
 
 export function getCharterStepStats(charter: string): StepStats {

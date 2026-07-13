@@ -7,6 +7,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeAll } from 'vitest'
 import type { ComsEvent } from '@/lib/types/run'
+import type { TaskSubtask } from '@/lib/types/task'
 import { ComsTimeline } from '@/components/runs/ComsTimeline'
 
 // ─── Mock ResizeObserver (not in JSDOM) ─────────────────────────────────────
@@ -165,5 +166,48 @@ describe('ComsTimeline', () => {
   it('empty events array renders SVG without crashing', () => {
     render(<ComsTimeline events={[]} onEventClick={vi.fn()} />)
     expect(document.querySelector('svg')).toBeInTheDocument()
+  })
+
+  it('renders retry-link element when both original and retry msg_ids appear in events', () => {
+    // Original conversation: coord sends 'orig-msg', worker-a receives and replies
+    const origSend  = makeEvent(0,   { event: 'send',    from: 'coordinator', to: 'worker-a', msg_id: 'orig-msg' })
+    const origRecv  = makeEvent(100, { event: 'receive', from: 'worker-a',   msg_id: 'orig-msg' })
+    const origReply = makeEvent(500, { event: 'reply',   from: 'worker-a',   msg_id: 'orig-msg' })
+    // Retry conversation: coord sends 'retry-msg', worker-a receives and replies
+    const retrySend  = makeEvent(600,  { event: 'send',    from: 'coordinator', to: 'worker-a', msg_id: 'retry-msg' })
+    const retryRecv  = makeEvent(700,  { event: 'receive', from: 'worker-a',   msg_id: 'retry-msg' })
+    const retryReply = makeEvent(1000, { event: 'reply',   from: 'worker-a',   msg_id: 'retry-msg' })
+
+    const events = [origSend, origRecv, origReply, retrySend, retryRecv, retryReply]
+
+    const tasks = [
+      { id: 'orig',  msg_id: 'orig-msg',  status: 'failed', step: 'plan', assignee: 'worker-a' },
+      { id: 'retry', msg_id: 'retry-msg', status: 'done',   step: 'plan', assignee: 'worker-a', retry_of: 'orig' },
+    ] as unknown as TaskSubtask[]
+
+    const { container } = render(
+      <ComsTimeline events={events} onEventClick={vi.fn()} tasks={tasks} />
+    )
+    expect(container.querySelector('[data-kind="retry-link"]')).not.toBeNull()
+  })
+
+  it('does not render retry-link when retry subtask msg_id is absent from events', () => {
+    // Only original conversation in events — no retry activity block
+    const origSend  = makeEvent(0,   { event: 'send',    from: 'coordinator', to: 'worker-a', msg_id: 'orig-msg' })
+    const origRecv  = makeEvent(100, { event: 'receive', from: 'worker-a',   msg_id: 'orig-msg' })
+    const origReply = makeEvent(500, { event: 'reply',   from: 'worker-a',   msg_id: 'orig-msg' })
+
+    const events = [origSend, origRecv, origReply]
+
+    const tasks = [
+      { id: 'orig',  msg_id: 'orig-msg', status: 'failed', step: 'plan', assignee: 'worker-a' },
+      // retry subtask has no msg_id — its block won't exist in the timeline
+      { id: 'retry', status: 'pending', step: 'plan', assignee: 'worker-a', retry_of: 'orig' },
+    ] as unknown as TaskSubtask[]
+
+    const { container } = render(
+      <ComsTimeline events={events} onEventClick={vi.fn()} tasks={tasks} />
+    )
+    expect(container.querySelector('[data-kind="retry-link"]')).toBeNull()
   })
 })

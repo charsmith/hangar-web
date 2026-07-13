@@ -18,7 +18,7 @@ vi.mock('@/lib/utils/etaCalc', () => ({
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
-function makeSubtask(overrides: Partial<TaskSubtask>): TaskSubtask {
+function makeSubtask(overrides: Partial<TaskSubtask> & { retry_of?: string; status?: string }): TaskSubtask {
   return {
     id: 'st-1',
     step: 'plan',
@@ -250,5 +250,113 @@ describe('TaskProgress', () => {
     act(() => { vi.advanceTimersByTime(1_000) })
 
     expect(screen.getByText(/\d+m|\d+s/i).textContent).not.toBe(before)
+  })
+
+  // ─── Retry-chain progress tests ──────────────────────────────────────────
+
+  it('progress bar is 100% when chain has failed then done retry (1/1 logical steps)', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'failed' }),
+      makeSubtask({ id: 'st-1-r1', status: 'done', retry_of: 'st-1' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeCloseTo(100, 0)
+  })
+
+  it('progress bar is 50% when one chain done (failed+done) and one chain pending (1/2 logical)', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'failed' }),
+      makeSubtask({ id: 'st-1-r1', status: 'done', retry_of: 'st-1' }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'pending' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeCloseTo(50, 0)
+  })
+
+  it('progress bar is 0% when both chains have only failed entries', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'failed' }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'failed' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
+  })
+
+  it('progress bar is 0% when both chains have only running entries', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'running', started_at: RUN_STARTED }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'running', started_at: RUN_STARTED }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
+  })
+
+  it('summary text reflects logical chain count not raw subtask count', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'failed' }),
+      makeSubtask({ id: 'st-1-r1', status: 'done', retry_of: 'st-1' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    // 2 raw subtasks but only 1 logical chain → "1 / 1"
+    expect(screen.getByText(/1 \/ 1/)).toBeInTheDocument()
+  })
+
+  it('terminates and returns finite result for cyclic retry_of chain', () => {
+    const subtasks = [
+      makeSubtask({ id: 'A', status: 'pending', retry_of: 'B' }),
+      makeSubtask({ id: 'B', step: 'impl', status: 'pending', retry_of: 'A' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    // Both cycle members become their own roots — 2 logical steps, 0 done
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
+    expect(screen.getByText(/0 \/ 2/)).toBeInTheDocument()
+  })
+
+  it('orphan retry with done status counts as 100% (1/1 logical step)', () => {
+    // retry_of points to an absent id — orphan becomes its own chain root
+    const subtasks = [
+      makeSubtask({ id: '3-impl-r1', status: 'done', retry_of: '3-impl' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeCloseTo(100, 0)
+  })
+
+  it('orphan retry with failed status counts as 0% (0/1 logical step)', () => {
+    const subtasks = [
+      makeSubtask({ id: '3-impl-r1', status: 'failed', retry_of: '3-impl' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
+  })
+
+  it('skipped subtask contributes 0% to progress (0/1 logical steps)', () => {
+    const subtasks = [makeSubtask({ id: 'st-1', status: 'skipped' })]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
+    expect(screen.getByText(/0 \/ 1 steps complete/i)).toBeInTheDocument()
+  })
+
+  it('"↩ retry" badge appears when subtask has retry_of set', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'done' }),
+      makeSubtask({ id: 'st-1-r1', status: 'done', retry_of: 'st-1' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(screen.getByText(/↩\s*retry/i)).toBeInTheDocument()
+  })
+
+  it('"↩ retry" badge absent when subtask has no retry_of', () => {
+    const subtasks = [makeSubtask({ id: 'st-1', status: 'done' })]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    expect(screen.queryByText(/↩\s*retry/i)).not.toBeInTheDocument()
+  })
+
+  it('skipped status badge renders with appropriate styling (not blue/green)', () => {
+    const subtasks = [makeSubtask({ id: 'st-1', status: 'skipped' })]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    const badge = screen.getByText(/skipped/i)
+    expect(badge).toBeInTheDocument()
+    // skipped should not have the blue "running" or green "done" classes
+    expect(badge.className).not.toMatch(/blue|green|emerald|sky/i)
   })
 })

@@ -1,4 +1,4 @@
-export type TaskSubtaskStatus = 'pending' | 'running' | 'done' | 'failed'
+export type TaskSubtaskStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
 export interface TaskSubtask {
   id: string
@@ -8,6 +8,7 @@ export interface TaskSubtask {
   msg_id?: string
   started_at?: string
   completed_at?: string
+  retry_of?: string   // id of the failed predecessor entry; absent on first attempts
 }
 
 export interface TaskLedger {
