@@ -36,6 +36,20 @@ All filesystem reads are in `frontend/src/lib/data/` and marked `'server-only'` 
 
 ---
 
+## Development via pi Team
+
+When implementing features or making code changes, use the **`nextjs-builder`** charter team rather than editing files directly. It runs a full Plan→Critic→Test→Implement→Review cycle.
+
+```
+run_charter("nextjs-builder", "<your task>", target_dir="/Users/charsmith/code/hacking/hangar-web")
+```
+
+Or via the pi TUI: `/run nextjs-builder` with the task description.
+
+Always supply `target_dir` pointing to this repo so the team reads `CLAUDE.md` and the existing codebase before planning.
+
+---
+
 ## Dev Workflow
 
 ### Docker (recommended — hot reload via bind mount)
