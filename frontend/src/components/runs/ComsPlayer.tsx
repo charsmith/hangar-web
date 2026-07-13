@@ -96,6 +96,7 @@ function eventColor(event: ComsEvent['event']) {
     case 'leave':
       return 'text-[oklch(0.40_0.010_250)] bg-[oklch(0.18_0.010_250)]'
     default:
+      // suspend, resume, or any future event type
       return 'text-[oklch(0.58_0.010_250)] bg-[oklch(0.18_0.010_250)]'
   }
 }
@@ -137,7 +138,8 @@ const ComsEventRow = React.memo(function ComsEventRow({
   isNew: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
-  const hasPreview = !!event.preview
+  const content = event.body ?? event.preview
+  const hasPreview = !!content
 
   return (
     <div className={`flex gap-3 transition-opacity duration-300 ${isNew ? 'animate-fade-in' : ''}`}>
@@ -194,7 +196,7 @@ const ComsEventRow = React.memo(function ComsEventRow({
         {/* Preview */}
         {hasPreview && (
           <ExpandablePreview
-            content={event.preview!}
+            content={content!}
             expanded={expanded}
             onToggle={() => setExpanded(!expanded)}
           />

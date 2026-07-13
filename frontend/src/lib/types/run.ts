@@ -211,14 +211,16 @@ export interface RunsByCharter {
 }
 export interface ComsEvent {
   ts: string
-  event: 'join' | 'send' | 'receive' | 'reply' | 'leave' | 'broadcast'
+  event: 'join' | 'send' | 'receive' | 'reply' | 'leave' | 'broadcast' | 'suspend' | 'resume'
   from: string
   to?: string
   project?: string
+  workDir?: string
   msg_id?: string
   group_id?: string | null
   hops?: number
   preview?: string
+  body?: string
   error?: string | null
   parse_failed?: boolean
 }

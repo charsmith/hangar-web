@@ -2,6 +2,7 @@ import 'server-only'
 import fs from 'fs'
 import path from 'path'
 import { format, parseISO, isToday, subDays, startOfDay } from 'date-fns'
+import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample } from '../types/task'
 import type {
   ChainRunStep,
   ComsEvent,
@@ -424,15 +425,82 @@ export function getRunSessionMd(
     return null
   }
 }
-export function getRunTaskLedger(charter: string, runId: string): unknown {
+// ── Task ledger validation ───────────────────────────────────────────────────
+
+const VALID_SUBTASK_STATUSES = new Set<string>(['pending', 'running', 'done', 'failed'])
+
+function isTaskSubtask(value: unknown): value is TaskSubtask {
+  if (!isRecord(value)) return false
+  if (typeof value.id !== 'string') return false
+  if (typeof value.step !== 'string') return false
+  if (typeof value.assignee !== 'string') return false
+  if (typeof value.status !== 'string' || !VALID_SUBTASK_STATUSES.has(value.status)) return false
+  if (value.msg_id !== undefined && typeof value.msg_id !== 'string') return false
+  if (value.started_at !== undefined && typeof value.started_at !== 'string') return false
+  if (value.completed_at !== undefined && typeof value.completed_at !== 'string') return false
+  return true
+}
+
+function isTaskLedger(raw: unknown): raw is TaskLedger {
+  if (!isRecord(raw)) return false
+  if (typeof raw.task !== 'string') return false
+  if (!Array.isArray(raw.subtasks)) return false
+  return raw.subtasks.every(isTaskSubtask)
+}
+
+function percentile(sortedValues: number[], p: number): number {
+  if (sortedValues.length === 0) return 0
+  const index = (p / 100) * (sortedValues.length - 1)
+  const lower = Math.floor(index)
+  const upper = Math.ceil(index)
+  if (lower === upper) return sortedValues[lower]
+  const frac = index - lower
+  return sortedValues[lower] * (1 - frac) + sortedValues[upper] * frac
+}
+
+export function getRunTaskLedger(charter: string, runId: string): TaskLedger | null {
   try {
-    return JSON.parse(
+    const raw = JSON.parse(
       fs.readFileSync(
         path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), 'task-ledger.json'),
         'utf8'
       )
     ) as unknown
+    return isTaskLedger(raw) ? raw : null
   } catch {
     return null
   }
+}
+
+export function getCharterStepStats(charter: string): StepStats {
+  const charterDir = path.join(getTeamsDir(), charter)
+  let runNames: string[] = []
+  try {
+    runNames = fs.readdirSync(charterDir)
+  } catch {
+    return {}
+  }
+  const accumulator = new Map<string, StepTimingSample[]>()
+  for (const runName of runNames) {
+    const ledger = getRunTaskLedger(charter, runName)
+    if (!ledger) continue
+    for (const subtask of ledger.subtasks) {
+      if (subtask.status === 'done' && subtask.started_at && subtask.completed_at) {
+        const durationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
+        if (!Number.isFinite(durationMs) || durationMs < 0) continue
+        const samples = accumulator.get(subtask.step) ?? []
+        samples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
+        accumulator.set(subtask.step, samples)
+      }
+    }
+  }
+  const result: StepStats = {}
+  for (const [step, samples] of accumulator) {
+    const sorted = [...samples].sort((a, b) => a.durationMs - b.durationMs)
+    const durations = sorted.map((s) => s.durationMs)
+    const medianMs = percentile(durations, 50)
+    const p75Ms = percentile(durations, 75)
+    result[step] = { samples, medianMs, p75Ms, slowThresholdMs: medianMs * 2 }
+  }
+  return result
 }

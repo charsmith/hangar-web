@@ -20,7 +20,12 @@ export default defineConfig({
       // integration tests, typecheck, lint, and build rather than diluting this signal.
       include: [
         'src/lib/data/{runs,charters,cleanup}.ts',
+        'src/lib/utils/timeScale.ts',
+        'src/lib/utils/etaCalc.ts',
         'src/components/runs/ChainSteps.tsx',
+        'src/components/runs/ComsTimeline.tsx',
+        'src/components/runs/MessageModal.tsx',
+        'src/components/runs/TaskProgress.tsx',
         'src/components/charters/DeleteCharterDialog.tsx',
         'src/components/ui/OutcomeBadge.tsx',
       ],

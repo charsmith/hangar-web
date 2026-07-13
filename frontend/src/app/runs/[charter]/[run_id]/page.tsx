@@ -12,6 +12,8 @@ import {
   useRunSession,
   useRunSessionMd,
   useRunCharterYaml,
+  useRunTasks,
+  useCharterStepStats,
 } from '@/lib/api'
 import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
@@ -20,8 +22,12 @@ import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import { formatTokens } from '@/lib/utils'
 import { ComsPlayer } from '@/components/runs/ComsPlayer'
+import { ComsTimeline } from '@/components/runs/ComsTimeline'
+import { MessageModal } from '@/components/runs/MessageModal'
+import { TaskProgress } from '@/components/runs/TaskProgress'
 import { ChainSteps } from '@/components/runs/ChainSteps'
-import type { RunDetail, TeamRunDetail, SessionData } from '@/lib/types/run'
+import type { RunDetail, TeamRunDetail, SessionData, ComsEvent } from '@/lib/types/run'
+import type { StepStats } from '@/lib/types/task'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
@@ -251,10 +257,17 @@ interface ResourceState<T> {
   error?: unknown
 }
 
+import type { TaskLedger } from '@/lib/types/task'
 interface ComsTabProps {
   sessionState: ResourceState<SessionData>
+  tasksState: ResourceState<TaskLedger>
+  stepStatsState: ResourceState<StepStats>
 }
-function ComsTab({ sessionState }: ComsTabProps) {
+function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
+  const [viewMode, setViewMode] = useState<'log' | 'timeline'>('log')
+  const [selectedEvent, setSelectedEvent] = useState<ComsEvent | null>(null)
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | undefined>()
+
   const { data: session, isLoading, error } = sessionState
   if (isLoading) return <SkeletonCard className="mt-4" />
   if (error || !session) {
@@ -273,7 +286,56 @@ function ComsTab({ sessionState }: ComsTabProps) {
   }
   return (
     <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
-      <ComsPlayer events={session.coms} />
+      {/* Log / Timeline toggle */}
+      <div className="flex items-center gap-2 mb-3">
+        <button
+          onClick={() => setViewMode('log')}
+          aria-pressed={viewMode === 'log'}
+          className={`px-3 py-1 rounded text-sm transition-colors ${
+            viewMode === 'log'
+              ? 'bg-[oklch(0.25_0.010_250)] text-[oklch(0.95_0.005_250)]'
+              : 'text-[oklch(0.58_0.010_250)] hover:text-[oklch(0.80_0.005_250)]'
+          }`}
+        >
+          Log
+        </button>
+        <button
+          onClick={() => setViewMode('timeline')}
+          aria-pressed={viewMode === 'timeline'}
+          className={`px-3 py-1 rounded text-sm transition-colors ${
+            viewMode === 'timeline'
+              ? 'bg-[oklch(0.25_0.010_250)] text-[oklch(0.95_0.005_250)]'
+              : 'text-[oklch(0.58_0.010_250)] hover:text-[oklch(0.80_0.005_250)]'
+          }`}
+        >
+          Timeline
+        </button>
+      </div>
+
+      {viewMode === 'log' ? (
+        <ComsPlayer events={session.coms} />
+      ) : (
+        <ComsTimeline
+          events={session.coms}
+          onEventClick={setSelectedEvent}
+          highlightedMsgId={highlightedMsgId}
+          stepStats={stepStatsState.data}
+          tasks={tasksState.data?.subtasks}
+        />
+      )}
+
+      <MessageModal
+        event={selectedEvent}
+        events={session.coms}
+        tasks={tasksState.data?.subtasks}
+        onClose={() => setSelectedEvent(null)}
+        onJumpToReply={(msgId) => {
+          setSelectedEvent(null)
+          setHighlightedMsgId(msgId)
+          setViewMode('timeline')
+          setTimeout(() => setHighlightedMsgId(undefined), 3000)
+        }}
+      />
     </div>
   )
 }
@@ -404,6 +466,7 @@ const VALID_TABS = [
   'members',
   'steps',
   'coms',
+  'tasks',
   'blackboard',
   'info',
   'charter',
@@ -419,6 +482,8 @@ function RunDetailPageInner({ params }: PageProps) {
   const sessionState = useRunSession(charter, run_id, active)
   const blackboardState = useRunSessionMd(charter, run_id, 'blackboard', active)
   const infoState = useRunSessionMd(charter, run_id, 'info', active)
+  const tasksState = useRunTasks(charter, run_id, active)
+  const stepStatsState = useCharterStepStats(charter)
   const router = useRouter()
   const searchParams = useSearchParams()
   const rawTab = searchParams.get('tab') ?? 'overview'
@@ -437,6 +502,9 @@ function RunDetailPageInner({ params }: PageProps) {
       ? { value: 'steps', label: 'Steps' }
       : { value: 'members', label: 'Members' },
     { value: 'coms', label: 'Coms' },
+    ...(sessionState.data?.hasTaskLedger
+      ? [{ value: 'tasks' as Tab, label: 'Tasks' }]
+      : []),
     ...(sessionState.data?.hasBlackboard
       ? [{ value: 'blackboard' as Tab, label: 'Blackboard' }]
       : []),
@@ -552,7 +620,28 @@ function RunDetailPageInner({ params }: PageProps) {
           ) : null}
         </Tabs.Content>
         <Tabs.Content value="coms">
-          <ComsTab sessionState={sessionState} />
+          <ComsTab
+            sessionState={sessionState}
+            tasksState={tasksState}
+            stepStatsState={stepStatsState}
+          />
+        </Tabs.Content>
+        <Tabs.Content value="tasks">
+          {tasksState.isLoading || stepStatsState.isLoading ? (
+            <SkeletonCard className="mt-4" />
+          ) : tasksState.data && stepStatsState.data ? (
+            <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+              <TaskProgress
+                tasks={tasksState.data?.subtasks ?? []}
+                stepStats={stepStatsState.data}
+                runStarted={run?.started ?? ''}
+              />
+            </div>
+          ) : (
+            <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">
+              Task ledger unavailable.
+            </div>
+          )}
         </Tabs.Content>
         <Tabs.Content value="blackboard">
           <BlackboardTab blackboardState={blackboardState} />

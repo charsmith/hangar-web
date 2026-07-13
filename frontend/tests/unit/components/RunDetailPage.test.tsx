@@ -9,6 +9,8 @@ const hooks = vi.hoisted(() => ({
   useRunSession: vi.fn(),
   useRunSessionMd: vi.fn(),
   useRunCharterYaml: vi.fn(),
+  useRunTasks: vi.fn(),
+  useCharterStepStats: vi.fn(),
 }))
 
 const nav = vi.hoisted(() => ({
@@ -32,6 +34,11 @@ vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ oneDark: {} }
 vi.mock('@/components/runs/ComsPlayer', () => ({
   ComsPlayer: ({ events }: { events: unknown[] }) => (
     <div data-testid="coms-player">ComsPlayer: {events.length} events</div>
+  ),
+}))
+vi.mock('@/components/runs/ComsTimeline', () => ({
+  ComsTimeline: ({ events }: { events: unknown[] }) => (
+    <div data-testid="coms-timeline-view">ComsTimeline: {events.length} events</div>
   ),
 }))
 
@@ -67,6 +74,8 @@ beforeEach(() => {
   })
   hooks.useRunSessionMd.mockReturnValue({ data: undefined, isLoading: false })
   hooks.useRunCharterYaml.mockReturnValue({ data: undefined, isLoading: false })
+  hooks.useRunTasks.mockReturnValue({ data: undefined, isLoading: false })
+  hooks.useCharterStepStats.mockReturnValue({ data: {}, isLoading: false })
 })
 
 async function renderPage() {
@@ -381,6 +390,101 @@ describe('redesigned tab structure', () => {
     const overviewTab = screen.getByRole('tab', { name: 'Overview' })
     expect(overviewTab).toHaveAttribute('data-state', 'active')
     expect(screen.queryByRole('tab', { name: 'Blackboard' })).not.toBeInTheDocument()
+  })
+
+  // ── NEW: Tasks tab and Coms toggle tests (A–G) ──────────────────────────────
+
+  describe('Tasks tab and Coms view toggle', () => {
+    // Test A: Tasks tab present when hasTaskLedger=true
+    it('Tasks tab appears in tab list when hasTaskLedger=true', async () => {
+      hooks.useRunSession.mockReturnValue({
+        data: { coms: [], hasBlackboard: false, hasInfo: false, hasTaskLedger: true },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.getByRole('tab', { name: 'Tasks' })).toBeInTheDocument()
+    })
+
+    // Test B: Tasks tab absent when hasTaskLedger=false (default)
+    it('Tasks tab is absent when hasTaskLedger=false', async () => {
+      // default mock has hasTaskLedger: false
+      await renderPage()
+      expect(screen.queryByRole('tab', { name: 'Tasks' })).not.toBeInTheDocument()
+    })
+
+    // Test C: clicking Tasks tab while loading shows skeleton
+    it('clicking Tasks tab while useRunTasks is loading renders a skeleton', async () => {
+      hooks.useRunSession.mockReturnValue({
+        data: { coms: [], hasBlackboard: false, hasInfo: false, hasTaskLedger: true },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({ data: undefined, isLoading: true })
+      await renderPage()
+      await userEvent.click(screen.getByRole('tab', { name: 'Tasks' }))
+      expect(document.querySelector('[class*="animate-pulse"]')).toBeInTheDocument()
+    })
+
+    // Test D: Coms tab shows Log/Timeline toggle buttons when coms non-empty
+    it('Coms tab shows Log and Timeline toggle buttons when session has non-empty coms events', async () => {
+      hooks.useRunSession.mockReturnValue({
+        data: {
+          coms: [{ ts: '2026-01-01T00:00:00Z', event: 'send', from: 'a', to: 'b', msg_id: 'm1' }],
+          hasBlackboard: false,
+          hasInfo: false,
+          hasTaskLedger: false,
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+      expect(screen.getByRole('button', { name: /log/i })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /timeline/i })).toBeInTheDocument()
+    })
+
+    // Test E: ComsPlayer shown by default (Log view) in Coms tab
+    it('Coms tab shows ComsPlayer (Log view) by default when events are present', async () => {
+      hooks.useRunSession.mockReturnValue({
+        data: {
+          coms: [{ ts: '2026-01-01T00:00:00Z', event: 'send', from: 'a', to: 'b', msg_id: 'm1' }],
+          hasBlackboard: false,
+          hasInfo: false,
+          hasTaskLedger: false,
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+      expect(screen.getByTestId('coms-player')).toBeInTheDocument()
+      expect(screen.queryByTestId('coms-timeline-view')).not.toBeInTheDocument()
+    })
+
+    // Test F: clicking Timeline button switches to ComsTimeline
+    it('clicking Timeline button in Coms tab switches to ComsTimeline view', async () => {
+      hooks.useRunSession.mockReturnValue({
+        data: {
+          coms: [{ ts: '2026-01-01T00:00:00Z', event: 'send', from: 'a', to: 'b', msg_id: 'm1' }],
+          hasBlackboard: false,
+          hasInfo: false,
+          hasTaskLedger: false,
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+      await userEvent.click(screen.getByRole('button', { name: /timeline/i }))
+      expect(screen.getByTestId('coms-timeline-view')).toBeInTheDocument()
+      expect(screen.queryByTestId('coms-player')).not.toBeInTheDocument()
+    })
+
+    // Test G: ?tab=tasks with hasTaskLedger=false → Overview tab active, Tasks tab absent
+    it('URL ?tab=tasks with hasTaskLedger=false falls back to Overview tab', async () => {
+      nav.mockTab = 'tasks'
+      // default mock has hasTaskLedger: false
+      await renderPage()
+      const overviewTab = screen.getByRole('tab', { name: 'Overview' })
+      expect(overviewTab).toHaveAttribute('data-state', 'active')
+      expect(screen.queryByRole('tab', { name: 'Tasks' })).not.toBeInTheDocument()
+    })
   })
 
   it('Coms tab renders ComsPlayer when session has non-empty coms events', async () => {

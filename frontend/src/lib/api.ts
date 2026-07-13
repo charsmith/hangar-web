@@ -8,6 +8,7 @@ import type {
   RunSummary,
   SessionData,
 } from './types/run'
+import type { TaskLedger, StepStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
@@ -146,6 +147,28 @@ export function useRunCharterYaml(
 ) {
   return useSWR<{ content: string; commit: string | null; isHistorical: boolean }>(
     charter && runId ? `${BASE}/runs/${charter}/${runId}/charter-yaml` : null,
+    fetcher,
+    config
+  )
+}
+export function useRunTasks(
+  charter: string,
+  runId: string,
+  active = false,
+  config?: SWRConfiguration<TaskLedger>
+) {
+  return useSWR<TaskLedger>(
+    charter && runId ? `${BASE}/runs/${charter}/${runId}/tasks` : null,
+    fetcher,
+    activeConfig(active, config)
+  )
+}
+export function useCharterStepStats(
+  charter: string,
+  config?: SWRConfiguration<StepStats>
+) {
+  return useSWR<StepStats>(
+    charter ? `${BASE}/charters/${charter}/step-stats` : null,
     fetcher,
     config
   )

@@ -1,0 +1,64 @@
+import type { TaskSubtask, StepStats } from '@/lib/types/task'
+
+export interface ETAInput {
+  subtasks: TaskSubtask[]
+  stepStats: StepStats
+}
+
+export interface ETAResult {
+  medianTotalMs: number
+  paceMultiplier: number
+  /**
+   * Estimated ms remaining for pending/running subtasks.
+   * 0 when all subtasks are done or failed.
+   */
+  remainingMs: number
+  /**
+   * false only when there are zero completed subtasks with both timing fields.
+   * true even when all subtasks are done (remainingMs will be 0).
+   */
+  hasData: boolean
+}
+
+export function computeETA(input: ETAInput): ETAResult {
+  const { subtasks, stepStats } = input
+
+  const timedCompleted = subtasks.filter(
+    (s) => s.status === 'done' && s.started_at && s.completed_at
+  )
+
+  if (timedCompleted.length === 0) {
+    return { medianTotalMs: 0, paceMultiplier: 1, remainingMs: 0, hasData: false }
+  }
+
+  // Pace multiplier: average of (actual / historical_median) for completed timed steps
+  const paceFactors: number[] = []
+  for (const s of timedCompleted) {
+    const stat = stepStats[s.step]
+    if (!stat || stat.medianMs === 0) continue
+    const actual = Date.parse(s.completed_at!) - Date.parse(s.started_at!)
+    paceFactors.push(actual / stat.medianMs)
+  }
+
+  // hasData: requires at least one completed timed subtask with matching step stats
+  if (paceFactors.length === 0) {
+    return { medianTotalMs: 0, paceMultiplier: 1, remainingMs: 0, hasData: false }
+  }
+
+  const paceMultiplier = paceFactors.reduce((sum, f) => sum + f, 0) / paceFactors.length
+
+  // Remaining: sum medians for pending/running steps × pace
+  const remaining = subtasks.filter((s) => s.status === 'pending' || s.status === 'running')
+  const remainingMs = remaining.reduce((sum, s) => {
+    const stat = stepStats[s.step]
+    return sum + (stat ? stat.medianMs * paceMultiplier : 0)
+  }, 0)
+
+  // Historical median total = sum of all step medians
+  const medianTotalMs = subtasks.reduce(
+    (sum, s) => sum + (stepStats[s.step]?.medianMs ?? 0),
+    0
+  )
+
+  return { medianTotalMs, paceMultiplier, remainingMs, hasData: true }
+}
