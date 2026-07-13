@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const hooks = vi.hoisted(() => ({
@@ -9,10 +10,15 @@ const hooks = vi.hoisted(() => ({
   useRunSessionMd: vi.fn(),
   useRunCharterYaml: vi.fn(),
 }))
+
+const nav = vi.hoisted(() => ({
+  mockTab: '',
+}))
+
 vi.mock('@/lib/api', () => hooks)
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn(), refresh: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(nav.mockTab ? `tab=${nav.mockTab}` : ''),
 }))
 vi.mock('next/link', () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -23,6 +29,11 @@ vi.mock('react-syntax-highlighter', () => ({
   Prism: ({ children }: { children: React.ReactNode }) => <pre>{children}</pre>,
 }))
 vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ oneDark: {} }))
+vi.mock('@/components/runs/ComsPlayer', () => ({
+  ComsPlayer: ({ events }: { events: unknown[] }) => (
+    <div data-testid="coms-player">ComsPlayer: {events.length} events</div>
+  ),
+}))
 
 const run = {
   charter: 'c',
@@ -40,9 +51,12 @@ const run = {
   budget: 1,
   members: [],
   usage: null,
+  steps: [],
 }
 
 beforeEach(() => {
+  vi.resetModules()
+  nav.mockTab = ''
   Object.values(hooks).forEach((hook) => hook.mockReset())
   hooks.useRunDetail.mockReturnValue({ data: run, isLoading: false, error: undefined })
   hooks.useRunInput.mockReturnValue({ isLoading: false })
@@ -120,6 +134,271 @@ describe('run detail async boundaries and subscriptions', () => {
       isLoading: false,
     })
     await renderPage()
-    for (const button of screen.queryAllByRole('button')) expect(button).toHaveAccessibleName()
+    // Refactor deliberately removed all collapsible toggle buttons — assert none exist.
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+})
+
+describe('redesigned tab structure', () => {
+  // ── Tab presence in tab list (tests 1–9) ──────────────────────────────────
+
+  it('renders "Task" tab in the tab list', async () => {
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Task' })).toBeInTheDocument()
+  })
+
+  it('renders "Coms" tab in the tab list (team run)', async () => {
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Coms' })).toBeInTheDocument()
+  })
+
+  it('renders "Coms" tab in the tab list for a chain run', async () => {
+    hooks.useRunDetail.mockReturnValue({
+      data: {
+        ...run,
+        kind: 'chain',
+        steps: [{ step: 1, agent: null, model: null, status: 'pending' }],
+      },
+      isLoading: false,
+    })
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Coms' })).toBeInTheDocument()
+  })
+
+  it('renders "Raw" tab in the tab list', async () => {
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Raw' })).toBeInTheDocument()
+  })
+
+  it('"Session" tab does NOT appear in the tab list', async () => {
+    await renderPage()
+    expect(screen.queryByRole('tab', { name: 'Session' })).toBeNull()
+  })
+
+  it('Blackboard tab does NOT appear in tab list when hasBlackboard is false', async () => {
+    // default mock has hasBlackboard: false
+    await renderPage()
+    expect(screen.queryByRole('tab', { name: 'Blackboard' })).toBeNull()
+  })
+
+  it('Blackboard tab appears in tab list when hasBlackboard is true', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: true, hasInfo: false, hasTaskLedger: false },
+      isLoading: false,
+    })
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Blackboard' })).toBeInTheDocument()
+  })
+
+  it('Info tab does NOT appear in tab list when hasInfo is false', async () => {
+    // default mock has hasInfo: false
+    await renderPage()
+    expect(screen.queryByRole('tab', { name: 'Info' })).toBeNull()
+  })
+
+  it('Info tab appears in tab list when hasInfo is true', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: false, hasInfo: true, hasTaskLedger: false },
+      isLoading: false,
+    })
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Info' })).toBeInTheDocument()
+  })
+
+  // ── Tab content correctness (tests 10–21) ────────────────────────────────
+
+  it('Task tab renders run.task as markdown', async () => {
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Task' }))
+    expect(screen.getByText(run.task)).toBeInTheDocument()
+  })
+
+  it('Overview tab does NOT render run.task markdown', async () => {
+    // Overview is active by default; task text should not appear in the tab content area
+    await renderPage()
+    // The Overview tab is active; task text (if isolated to Task tab) should not be visible
+    const tabPanel = document.querySelector('[role="tabpanel"]')
+    expect(tabPanel).not.toHaveTextContent(run.task)
+  })
+
+  it('Overview tab does NOT render a JsonViewer / "Raw manifest" section', async () => {
+    await renderPage()
+    expect(screen.queryByText(/raw manifest/i)).not.toBeInTheDocument()
+  })
+
+  it('Raw tab renders JsonViewer with "Raw manifest" label', async () => {
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Raw' }))
+    expect(screen.getByText(/raw manifest/i)).toBeInTheDocument()
+  })
+
+  it('Coms tab shows SkeletonCard while session is loading', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+    expect(document.querySelector('[class*="animate-pulse"]')).toBeInTheDocument()
+  })
+
+  it('Coms tab shows "No communication log" when session coms array is empty', async () => {
+    // default mock has coms: []
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+    expect(screen.getByText(/no communication log/i)).toBeInTheDocument()
+  })
+
+  it('Coms tab shows "No session data available" when sessionState errors', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: { status: 500 },
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+    expect(screen.getByText(/no session data/i)).toBeInTheDocument()
+  })
+
+  it('Coms tab trigger remains present when sessionState errors', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      error: { status: 500 },
+    })
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Coms' })).toBeInTheDocument()
+  })
+
+  it('Blackboard tab renders markdown content without any toggle button', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: true, hasInfo: false, hasTaskLedger: false },
+      isLoading: false,
+    })
+    hooks.useRunSessionMd.mockImplementation((_charter, _runId, type) => {
+      if (type === 'blackboard') return { data: { content: 'bb content' }, isLoading: false }
+      return { data: undefined, isLoading: false }
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Blackboard' }))
+    expect(screen.getByText('bb content')).toBeInTheDocument()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('Blackboard tab shows "Could not load content." when fetch fails', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: true, hasInfo: false, hasTaskLedger: false },
+      isLoading: false,
+    })
+    hooks.useRunSessionMd.mockImplementation((_charter, _runId, type) => {
+      if (type === 'blackboard') return { data: undefined, isLoading: false, error: { status: 500 } }
+      return { data: undefined, isLoading: false }
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Blackboard' }))
+    expect(screen.getByText(/could not load content/i)).toBeInTheDocument()
+  })
+
+  it('Info tab renders markdown content without any toggle button', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: false, hasInfo: true, hasTaskLedger: false },
+      isLoading: false,
+    })
+    hooks.useRunSessionMd.mockImplementation((_charter, _runId, type) => {
+      if (type === 'info') return { data: { content: 'info content' }, isLoading: false }
+      return { data: undefined, isLoading: false }
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Info' }))
+    expect(screen.getByText('info content')).toBeInTheDocument()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('Info tab shows "Could not load content." when fetch fails', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: false, hasInfo: true, hasTaskLedger: false },
+      isLoading: false,
+    })
+    hooks.useRunSessionMd.mockImplementation((_charter, _runId, type) => {
+      if (type === 'info') return { data: undefined, isLoading: false, error: { status: 500 } }
+      return { data: undefined, isLoading: false }
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Info' }))
+    expect(screen.getByText(/could not load content/i)).toBeInTheDocument()
+  })
+
+  // ── VALID_TABS and routing (tests 22–28) ──────────────────────────────────
+
+  it('VALID_TABS includes all new tab names — task, coms, blackboard, info, raw tabs all render', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: { coms: [], hasBlackboard: true, hasInfo: true, hasTaskLedger: false },
+      isLoading: false,
+    })
+    await renderPage()
+    expect(screen.getByRole('tab', { name: 'Task' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Coms' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Blackboard' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Info' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Raw' })).toBeInTheDocument()
+  })
+
+  it('VALID_TABS does NOT include "session" — Session tab is absent', async () => {
+    await renderPage()
+    expect(screen.queryByRole('tab', { name: 'Session' })).toBeNull()
+  })
+
+  it('URL ?tab=task is recognized as valid — Task tab renders as active', async () => {
+    nav.mockTab = 'task'
+    await renderPage()
+    const taskTab = screen.getByRole('tab', { name: 'Task' })
+    expect(taskTab).toHaveAttribute('data-state', 'active')
+  })
+
+  it('URL ?tab=coms is recognized as valid — Coms tab renders as active', async () => {
+    nav.mockTab = 'coms'
+    await renderPage()
+    const comsTab = screen.getByRole('tab', { name: 'Coms' })
+    expect(comsTab).toHaveAttribute('data-state', 'active')
+  })
+
+  it('URL ?tab=session falls back to overview — Overview tab is active', async () => {
+    nav.mockTab = 'session'
+    await renderPage()
+    const overviewTab = screen.getByRole('tab', { name: 'Overview' })
+    expect(overviewTab).toHaveAttribute('data-state', 'active')
+  })
+
+  it('hasBlackboard=false + ?tab=blackboard → falls back to overview — Overview tab is active', async () => {
+    // default mock has hasBlackboard: false
+    nav.mockTab = 'blackboard'
+    await renderPage()
+    const overviewTab = screen.getByRole('tab', { name: 'Overview' })
+    expect(overviewTab).toHaveAttribute('data-state', 'active')
+    expect(screen.queryByRole('tab', { name: 'Blackboard' })).not.toBeInTheDocument()
+  })
+
+  it('Coms tab renders ComsPlayer when session has non-empty coms events', async () => {
+    hooks.useRunSession.mockReturnValue({
+      data: {
+        coms: [
+          {
+            event: 'send',
+            from: 'agent-a',
+            to: 'agent-b',
+            msg: 'hello',
+            ts: 1720000000000,
+          },
+        ],
+        hasBlackboard: false,
+        hasInfo: false,
+        hasTaskLedger: false,
+      },
+      isLoading: false,
+    })
+    await renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Coms' }))
+    expect(screen.getByTestId('coms-player')).toBeInTheDocument()
   })
 })

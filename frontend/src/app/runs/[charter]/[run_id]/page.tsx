@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { formatDistanceToNow, format } from 'date-fns'
 import * as Tabs from '@radix-ui/react-tabs'
-import { ChevronRight } from 'lucide-react'
 import {
   useRunDetail,
   useRunInput,
@@ -34,14 +33,6 @@ interface PageProps {
 function OverviewTab({ run }: { run: RunDetail }) {
   return (
     <div className="mt-4 space-y-4">
-      {/* Task */}
-      <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
-        <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-2">
-          Task
-        </h3>
-        <MarkdownRenderer content={run.task} />
-      </div>
-
       {/* Metadata grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
@@ -115,8 +106,14 @@ function OverviewTab({ run }: { run: RunDetail }) {
             </div>
           ) : null
         })()}
+    </div>
+  )
+}
 
-      <JsonViewer data={run} label="Raw manifest" />
+function TaskTab({ run }: { run: RunDetail }) {
+  return (
+    <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+      <MarkdownRenderer content={run.task} />
     </div>
   )
 }
@@ -254,21 +251,12 @@ interface ResourceState<T> {
   isLoading: boolean
   error?: unknown
 }
-function SessionTab({
-  sessionState,
-  blackboardState,
-  infoState,
-}: {
-  sessionState: ResourceState<SessionData>
-  blackboardState: ResourceState<{ content: string }>
-  infoState: ResourceState<{ content: string }>
-}) {
-  const { data: session, isLoading, error } = sessionState
-  const blackboard = blackboardState.data
-  const info = infoState.data
-  const [showBlackboard, setShowBlackboard] = useState(false)
-  const [showInfo, setShowInfo] = useState(false)
 
+interface ComsTabProps {
+  sessionState: ResourceState<SessionData>
+}
+function ComsTab({ sessionState }: ComsTabProps) {
+  const { data: session, isLoading, error } = sessionState
   if (isLoading) return <SkeletonCard className="mt-4" />
   if (error || !session) {
     return (
@@ -277,70 +265,63 @@ function SessionTab({
       </div>
     )
   }
-
-  return (
-    <div className="mt-4 space-y-4">
-      {/* Coms player */}
-      <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
-        <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-4">
-          Communication Log —{' '}
-          {session.coms.filter((e) => ['send', 'reply', 'broadcast'].includes(e.event)).length}{' '}
-          messages
-        </h3>
-        <ComsPlayer events={session.coms} />
+  if (session.coms.length === 0) {
+    return (
+      <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">
+        No communication log for this run.
       </div>
+    )
+  }
+  return (
+    <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+      <ComsPlayer events={session.coms} />
+    </div>
+  )
+}
 
-      {/* Blackboard */}
-      {session.hasBlackboard && (
-        <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
-          <button
-            type="button"
-            aria-label="Toggle blackboard"
-            aria-expanded={showBlackboard}
-            aria-controls="run-blackboard-panel"
-            onClick={() => setShowBlackboard(!showBlackboard)}
-            className="w-full flex items-center justify-between px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider hover:text-[oklch(0.95_0.005_250)] transition-colors"
-          >
-            <span>Blackboard (shared task graph)</span>
-            <ChevronRight
-              className={`w-4 h-4 transition-transform ${showBlackboard ? 'rotate-90' : ''}`}
-            />
-          </button>
-          {showBlackboard && blackboard && (
-            <div id="run-blackboard-panel" className="border-t border-[oklch(0.25_0.010_250)] p-4">
-              {blackboardState.isLoading ? (
-                <SkeletonCard />
-              ) : (
-                <MarkdownRenderer content={blackboard.content} />
-              )}
-            </div>
-          )}
-        </div>
-      )}
+interface BlackboardTabProps {
+  blackboardState: ResourceState<{ content: string }>
+}
+function BlackboardTab({ blackboardState }: BlackboardTabProps) {
+  const { data, isLoading, error } = blackboardState
+  if (isLoading) return <SkeletonCard className="mt-4" />
+  if (error) {
+    return (
+      <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">Could not load content.</div>
+    )
+  }
+  return (
+    <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+      <MarkdownRenderer content={data?.content ?? ''} />
+    </div>
+  )
+}
 
-      {/* Info */}
-      {session.hasInfo && (
-        <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] overflow-hidden">
-          <button
-            type="button"
-            aria-label="Toggle run info"
-            aria-expanded={showInfo}
-            aria-controls="run-info-panel"
-            onClick={() => setShowInfo(!showInfo)}
-            className="w-full flex items-center justify-between px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider hover:text-[oklch(0.95_0.005_250)] transition-colors"
-          >
-            <span>Run Info &amp; Cost Breakdown</span>
-            <ChevronRight
-              className={`w-4 h-4 transition-transform ${showInfo ? 'rotate-90' : ''}`}
-            />
-          </button>
-          {showInfo && info && (
-            <div id="run-info-panel" className="border-t border-[oklch(0.25_0.010_250)] p-4">
-              {infoState.isLoading ? <SkeletonCard /> : <MarkdownRenderer content={info.content} />}
-            </div>
-          )}
-        </div>
-      )}
+interface InfoTabProps {
+  infoState: ResourceState<{ content: string }>
+}
+function InfoTab({ infoState }: InfoTabProps) {
+  const { data, isLoading, error } = infoState
+  if (isLoading) return <SkeletonCard className="mt-4" />
+  if (error) {
+    return (
+      <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">Could not load content.</div>
+    )
+  }
+  return (
+    <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+      <MarkdownRenderer content={data?.content ?? ''} />
+    </div>
+  )
+}
+
+interface RawTabProps {
+  run: RunDetail
+}
+function RawTab({ run }: RawTabProps) {
+  return (
+    <div className="mt-4">
+      <JsonViewer data={run} label="Raw manifest" />
     </div>
   )
 }
@@ -399,12 +380,16 @@ const TAB_STYLES = `
 
 const VALID_TABS = [
   'overview',
+  'task',
   'input',
   'output',
   'members',
   'steps',
+  'coms',
+  'blackboard',
+  'info',
   'charter',
-  'session',
+  'raw',
 ] as const
 type Tab = (typeof VALID_TABS)[number]
 
@@ -419,12 +404,35 @@ function RunDetailPageInner({ params }: PageProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const rawTab = searchParams.get('tab') ?? 'overview'
-  const activeTab: Tab = (VALID_TABS as readonly string[]).includes(rawTab)
+  const initialTab: Tab = (VALID_TABS as readonly string[]).includes(rawTab)
     ? (rawTab as Tab)
     : 'overview'
 
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab)
+
+  const visibleTabs: Array<{ value: Tab; label: string }> = [
+    { value: 'overview', label: 'Overview' },
+    { value: 'task', label: 'Task' },
+    { value: 'input', label: 'Input' },
+    { value: 'output', label: 'Output' },
+    run?.kind === 'chain'
+      ? { value: 'steps', label: 'Steps' }
+      : { value: 'members', label: 'Members' },
+    { value: 'coms', label: 'Coms' },
+    ...(sessionState.data?.hasBlackboard
+      ? [{ value: 'blackboard' as Tab, label: 'Blackboard' }]
+      : []),
+    ...(sessionState.data?.hasInfo ? [{ value: 'info' as Tab, label: 'Info' }] : []),
+    { value: 'charter', label: 'Charter' },
+    { value: 'raw', label: 'Raw' },
+  ]
+
+  const safeActiveTab: Tab = visibleTabs.some((t) => t.value === activeTab) ? activeTab : 'overview'
+
   const handleTabChange = useCallback(
     (tab: string) => {
+      const validTab = (VALID_TABS as readonly string[]).includes(tab) ? (tab as Tab) : 'overview'
+      setActiveTab(validTab)
       const params = new URLSearchParams(searchParams.toString())
       params.set('tab', tab)
       router.replace(`?${params.toString()}`, { scroll: false })
@@ -439,15 +447,15 @@ function RunDetailPageInner({ params }: PageProps) {
         <Link href="/" className="hover:text-[oklch(0.65_0.20_250)]">
           Dashboard
         </Link>
-        <ChevronRight className="w-3 h-3" />
+        <span className="mx-1">›</span>
         <Link href="/runs" className="hover:text-[oklch(0.65_0.20_250)]">
           Runs
         </Link>
-        <ChevronRight className="w-3 h-3" />
+        <span className="mx-1">›</span>
         <Link href={`/charters/${charter}`} className="hover:text-[oklch(0.65_0.20_250)]">
           {charter}
         </Link>
-        <ChevronRight className="w-3 h-3" />
+        <span className="mx-1">›</span>
         <span className="font-mono text-[oklch(0.58_0.010_250)]">{run_id.slice(0, 8)}</span>
       </nav>
 
@@ -470,19 +478,9 @@ function RunDetailPageInner({ params }: PageProps) {
       </div>
 
       {/* Tabs */}
-      <Tabs.Root value={activeTab} onValueChange={handleTabChange}>
+      <Tabs.Root value={safeActiveTab} onValueChange={handleTabChange}>
         <Tabs.List className="flex border-b border-[oklch(0.25_0.010_250)] -mx-0">
-          {[
-            { value: 'overview', label: 'Overview' },
-            { value: 'input', label: 'Input' },
-            { value: 'output', label: 'Output' },
-            {
-              value: run?.kind === 'chain' ? 'steps' : 'members',
-              label: run?.kind === 'chain' ? 'Steps' : 'Members',
-            },
-            { value: 'charter', label: 'Charter' },
-            { value: 'session', label: 'Session' },
-          ].map(({ value, label }) => (
+          {visibleTabs.map(({ value, label }) => (
             <Tabs.Trigger key={value} value={value} className={TAB_STYLES}>
               {label}
             </Tabs.Trigger>
@@ -504,6 +502,21 @@ function RunDetailPageInner({ params }: PageProps) {
             <div className="mt-4 text-sm">Run not found.</div>
           )}
         </Tabs.Content>
+        <Tabs.Content value="task">
+          {isLoading ? (
+            <SkeletonCard className="mt-4" />
+          ) : error && (error as { status?: number }).status === 404 ? (
+            <div className="mt-4 text-sm">Run not found.</div>
+          ) : error ? (
+            <div role="alert" className="mt-4 text-sm text-[oklch(0.65_0.22_27)]">
+              Failed to load run. Try again.
+            </div>
+          ) : run ? (
+            <TaskTab run={run} />
+          ) : (
+            <div className="mt-4 text-sm">Run not found.</div>
+          )}
+        </Tabs.Content>
         <Tabs.Content value="input">
           <InputTab charter={charter} runId={run_id} />
         </Tabs.Content>
@@ -520,15 +533,20 @@ function RunDetailPageInner({ params }: PageProps) {
             </div>
           ) : null}
         </Tabs.Content>
+        <Tabs.Content value="coms">
+          <ComsTab sessionState={sessionState} />
+        </Tabs.Content>
+        <Tabs.Content value="blackboard">
+          <BlackboardTab blackboardState={blackboardState} />
+        </Tabs.Content>
+        <Tabs.Content value="info">
+          <InfoTab infoState={infoState} />
+        </Tabs.Content>
         <Tabs.Content value="charter">
           <CharterTab charter={charter} runId={run_id} />
         </Tabs.Content>
-        <Tabs.Content value="session">
-          <SessionTab
-            sessionState={sessionState}
-            blackboardState={blackboardState}
-            infoState={infoState}
-          />
+        <Tabs.Content value="raw">
+          {run ? <RawTab run={run} /> : null}
         </Tabs.Content>
       </Tabs.Root>
     </div>
