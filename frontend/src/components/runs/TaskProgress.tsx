@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { computeETA } from '@/lib/utils/etaCalc'
+import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import type { TaskSubtask, StepStats } from '@/lib/types/task'
 
 export interface TaskProgressProps {
@@ -45,43 +46,6 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-// ── Retry-chain helpers ───────────────────────────────────────────────────────────────
-
-function buildRetryChains(subtasks: TaskSubtask[]): Map<string, TaskSubtask[]> {
-  const byId = new Map<string, TaskSubtask>(subtasks.map((s) => [s.id, s]))
-
-  function getRootId(id: string, visited = new Set<string>()): string {
-    if (visited.has(id)) return id // cycle guard
-    visited.add(id)
-    const s = byId.get(id)
-    if (!s || !s.retry_of) return id
-    return getRootId(s.retry_of, visited)
-  }
-
-  const chains = new Map<string, TaskSubtask[]>()
-  const rootOrder: string[] = []
-
-  for (const s of subtasks) {
-    const rootId = getRootId(s.id)
-    if (!chains.has(rootId)) {
-      chains.set(rootId, [])
-      rootOrder.push(rootId)
-    }
-    chains.get(rootId)!.push(s)
-  }
-
-  // Return in insertion order (Map preserves insertion order in JS)
-  return chains
-}
-
-function logicalStatus(chain: TaskSubtask[]): TaskSubtask['status'] {
-  if (chain.some((s) => s.status === 'done')) return 'done'
-  if (chain.some((s) => s.status === 'skipped')) return 'skipped'
-  if (chain[chain.length - 1]?.status === 'running') return 'running'
-  if (chain.every((s) => s.status === 'failed')) return 'failed'
-  return 'pending'
-}
-
 function formatDuration(ms: number): string {
   const s = Math.floor(ms / 1000)
   const m = Math.floor(s / 60)
@@ -95,8 +59,8 @@ function formatDuration(ms: number): string {
 export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
   const subtasks = tasks
   const chains = buildRetryChains(subtasks)
-  const totalLogical = chains.size
-  const doneLogical = [...chains.values()].filter((c) => logicalStatus(c) === 'done').length
+  const totalLogical = chains.length
+  const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
   const pct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
   const eta = computeETA({ subtasks, stepStats })
@@ -128,7 +92,7 @@ export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
 
       {/* Step list */}
       <ul className="space-y-2">
-        {[...chains.values()].flatMap((chain) =>
+        {chains.flatMap((chain) =>
           chain.map((subtask) => {
             const isRetry = Boolean(subtask.retry_of)
             const stat = stepStats[subtask.step]

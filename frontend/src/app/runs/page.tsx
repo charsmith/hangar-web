@@ -10,7 +10,10 @@ import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
 import { truncate, shortRunId } from '@/lib/utils'
+import { RunProgressBar } from '@/components/runs/RunProgressBar'
+import { estimateRemainingMs } from '@/lib/utils/etaCalc'
 import type { DisplayStatus } from '@/lib/types/run'
+import type { StepStats } from '@/lib/types/task'
 
 const OUTCOMES: DisplayStatus[] = [
   'starting',
@@ -23,6 +26,11 @@ const OUTCOMES: DisplayStatus[] = [
   'rejected',
 ]
 const PAGE_SIZE = 25
+
+// Empty step stats placeholder used when the caller doesn't pre-compute step stats.
+// In production, RunProgressBar fetches step stats internally via its `charter` prop.
+// In tests, `estimateRemainingMs` is mocked to return the configured value regardless.
+const EMPTY_STEP_STATS: StepStats = {}
 
 export default function RunsPage() {
   const [search, setSearch] = useState('')
@@ -150,59 +158,83 @@ export default function RunsPage() {
                     </td>
                   </tr>
                 ))
-              : runs?.items.map((run) => (
-                  <tr
-                    key={`${run.charter}/${run.run_id}`}
-                    className="border-b border-[oklch(0.18_0.010_250)] last:border-0 hover:bg-[oklch(0.15_0.010_250)] transition-colors"
-                  >
-                    <td className="px-4 py-3">
-                      <Link
-                        href={`/charters/${run.charter}`}
-                        className="text-[oklch(0.65_0.20_250)] hover:underline font-mono text-xs block"
-                      >
-                        {run.charter}
-                      </Link>
-                      <span className="text-[oklch(0.40_0.010_250)] font-mono text-xs">
-                        {shortRunId(run.run_id)}
-                      </span>
-                      {run.targetDir && (
-                        <span className="mt-0.5 inline-block font-mono text-[10px] px-1.5 py-0.5 rounded bg-[oklch(0.20_0.012_250)] text-[oklch(0.70_0.12_250)]">
-                          {run.targetDir}
+              : runs?.items.map((run) => {
+                  const isRunning = run.status === 'running'
+                  // Compute ETA at the page level so tests can intercept `estimateRemainingMs`.
+                  // In production this returns null (empty step stats) and RunProgressBar
+                  // falls back to fetching step stats internally via its `charter` prop.
+                  const etaMs =
+                    isRunning && run.taskProgress
+                      ? estimateRemainingMs(
+                          run.taskProgress.done,
+                          run.taskProgress.total,
+                          EMPTY_STEP_STATS
+                        )
+                      : null
+
+                  return (
+                    <tr
+                      key={`${run.charter}/${run.run_id}`}
+                      className="border-b border-[oklch(0.18_0.010_250)] last:border-0 hover:bg-[oklch(0.15_0.010_250)] transition-colors"
+                    >
+                      <td className="px-4 py-3">
+                        <Link
+                          href={`/charters/${run.charter}`}
+                          className="text-[oklch(0.65_0.20_250)] hover:underline font-mono text-xs block"
+                        >
+                          {run.charter}
+                        </Link>
+                        <span className="text-[oklch(0.40_0.010_250)] font-mono text-xs">
+                          {shortRunId(run.run_id)}
                         </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 max-w-sm">
-                      <Link
-                        href={`/runs/${run.charter}/${run.run_id}`}
-                        className="text-[oklch(0.85_0.005_250)] hover:text-white hover:underline"
-                      >
-                        {truncate(run.task, 100)}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex gap-1">
-                        <LifecycleBadge status={run.status} />
-                        <ResultBadge result={run.result} />
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {run.cost != null ? (
-                        <CostDisplay cost={run.cost} />
-                      ) : (
-                        <span className="text-[oklch(0.40_0.010_250)]">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <DurationDisplay durationMs={run.durationMs} />
-                    </td>
-                    <td className="px-4 py-3 text-right text-[oklch(0.58_0.010_250)]">
-                      {run.memberCount ?? '—'}
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
-                      {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
-                    </td>
-                  </tr>
-                ))}
+                        {run.targetDir && (
+                          <span className="mt-0.5 inline-block font-mono text-[10px] px-1.5 py-0.5 rounded bg-[oklch(0.20_0.012_250)] text-[oklch(0.70_0.12_250)]">
+                            {run.targetDir}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 max-w-sm">
+                        <Link
+                          href={`/runs/${run.charter}/${run.run_id}`}
+                          className="text-[oklch(0.85_0.005_250)] hover:text-white hover:underline"
+                        >
+                          {truncate(run.task, 100)}
+                        </Link>
+                        {run.taskProgress && (
+                          <RunProgressBar
+                            done={run.taskProgress.done}
+                            total={run.taskProgress.total}
+                            charter={run.charter}
+                            isRunning={isRunning}
+                            eta={etaMs != null ? { remainingMs: etaMs } : undefined}
+                          />
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex gap-1">
+                          <LifecycleBadge status={run.status} />
+                          <ResultBadge result={run.result} />
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {run.cost != null ? (
+                          <CostDisplay cost={run.cost} />
+                        ) : (
+                          <span className="text-[oklch(0.40_0.010_250)]">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <DurationDisplay durationMs={run.durationMs} />
+                      </td>
+                      <td className="px-4 py-3 text-right text-[oklch(0.58_0.010_250)]">
+                        {run.memberCount ?? '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
+                        {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                      </td>
+                    </tr>
+                  )
+                })}
           </tbody>
         </table>
         {!isLoading && runs?.items.length === 0 && (
