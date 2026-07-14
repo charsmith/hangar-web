@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { computeETA } from '@/lib/utils/etaCalc'
 import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
+import { computeInterpolatedPercent, getPredictedMs } from '@/lib/utils/interpolatedProgress'
 import type { TaskSubtask, StepStats } from '@/lib/types/task'
 
 export interface TaskProgressProps {
@@ -61,9 +62,47 @@ export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
   const chains = buildRetryChains(subtasks)
   const totalLogical = chains.length
   const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
-  const pct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
+  const staticPct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
   const eta = computeETA({ subtasks, stepStats })
+
+  // Derive the currently-running subtask from chains
+  const runningChain = chains.find((c) => logicalStatus(c) === 'running')
+  const runningSubtask = runningChain
+    ? [...runningChain].reverse().find((s) => s.status === 'running')
+    : undefined
+
+  // Compute startedAtMs and predictedMs in the render body so they're available
+  // both for the effect deps and for deriving displayPct without synchronous setState.
+  const startedAtMs = (() => {
+    if (!runningSubtask?.started_at) return null
+    const ms = Date.parse(runningSubtask.started_at)
+    return isNaN(ms) ? null : ms
+  })()
+
+  const predictedMs =
+    runningSubtask?.step && startedAtMs !== null
+      ? getPredictedMs(runningSubtask.step, stepStats)
+      : null
+
+  // State: only the elapsed ms — updated exclusively inside the interval callback.
+  // Never called synchronously inside the effect body.
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (startedAtMs === null || predictedMs === null || totalLogical === 0) return
+
+    const tick = () => setElapsedMs(Date.now() - startedAtMs)
+    tick() // seed immediately (called through the callback — not a direct setState)
+    const id = setInterval(tick, 1_000)
+    return () => clearInterval(id)
+  }, [startedAtMs, predictedMs, totalLogical])
+
+  // Derive displayPct — pure computation, no extra state
+  const displayPct =
+    startedAtMs !== null && predictedMs !== null && elapsedMs !== null && totalLogical > 0
+      ? computeInterpolatedPercent(staticPct, 100 / totalLogical, elapsedMs, predictedMs)
+      : staticPct
 
   return (
     <div className="space-y-4">
@@ -73,19 +112,19 @@ export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
           <span>
             {doneLogical} / {totalLogical} steps complete
           </span>
-          <span>{Math.round(pct)}%</span>
+          <span>{Math.round(displayPct)}%</span>
         </div>
         <div
           role="progressbar"
-          aria-valuenow={pct}
+          aria-valuenow={Math.round(displayPct)}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-label="Overall task progress"
           className="h-2 bg-[oklch(0.20_0.010_250)] rounded-full overflow-hidden"
         >
           <div
-            className="h-full bg-[oklch(0.65_0.20_250)] transition-all duration-300"
-            style={{ width: `${pct}%` }}
+            className="h-full bg-[oklch(0.65_0.20_250)]"
+            style={{ width: `${displayPct}%`, transition: 'width 1s linear' }}
           />
         </div>
       </div>
@@ -106,10 +145,25 @@ export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
             return (
               <li
                 key={subtask.id}
-                className={`flex items-center gap-3 p-2 rounded-[var(--radius-md)] bg-[oklch(0.15_0.012_250)] ${
+                className={`relative flex items-center gap-3 p-2 rounded-[var(--radius-md)] bg-[oklch(0.15_0.012_250)] overflow-hidden ${
                   isRetry ? 'pl-6 border-l-2 border-[oklch(0.70_0.15_50/0.4)]' : ''
                 }`}
               >
+                {/* Pulsing fill for running step row */}
+                {subtask.status === 'running' && subtask.started_at && (() => {
+                  const startMs = Date.parse(subtask.started_at)
+                  if (isNaN(startMs)) return null
+                  const pMs = getPredictedMs(subtask.step, stepStats)
+                  if (pMs === null) return null
+                  const fraction = Math.min((Date.now() - startMs) / pMs, 0.99)
+                  return (
+                    <div
+                      className="absolute inset-0 bg-blue-500/10 pointer-events-none"
+                      style={{ width: `${fraction * 100}%`, transition: 'width 1s linear' }}
+                    />
+                  )
+                })()}
+
                 {/* Step + assignee */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">

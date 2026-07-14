@@ -20,6 +20,7 @@ import type {
   RunsByCharter,
   RunsByDay,
   SessionData,
+  TaskProgress,
   TeamState,
 } from '../types/run'
 
@@ -222,7 +223,7 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const completed = manifest.completed
 
   // Compute taskProgress from task-ledger.json if present
-  let taskProgress: { done: number; total: number } | undefined
+  let taskProgress: TaskProgress | undefined
   const sessionDir = resolveSessionDir(runDir)
   const ledgerPath = path.join(sessionDir, 'task-ledger.json')
   if (fs.existsSync(ledgerPath)) {

@@ -35,9 +35,27 @@ export function logicalStatus(chain: TaskSubtask[]): TaskSubtask['status'] {
   return 'pending'
 }
 
-export function computeTaskProgress(subtasks: TaskSubtask[]): { done: number; total: number } {
+export interface TaskProgressResult {
+  done: number
+  total: number
+  runningStep?: { step: string; startedAt: string }
+}
+
+export function computeTaskProgress(subtasks: TaskSubtask[]): TaskProgressResult {
   const chains = buildRetryChains(subtasks)
   const total = chains.length
   const done = chains.filter((c) => logicalStatus(c) === 'done').length
-  return { done, total }
+
+  let runningStep: { step: string; startedAt: string } | undefined
+  for (const chain of chains) {
+    if (logicalStatus(chain) === 'running') {
+      const active = [...chain].reverse().find((s) => s.status === 'running')
+      if (active && active.started_at) {
+        runningStep = { step: active.step, startedAt: active.started_at }
+      }
+      break
+    }
+  }
+
+  return { done, total, runningStep }
 }

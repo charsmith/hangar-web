@@ -204,6 +204,7 @@ export default function RunsPage() {
                           <RunProgressBar
                             done={run.taskProgress.done}
                             total={run.taskProgress.total}
+                            runningStep={run.taskProgress.runningStep}
                             charter={run.charter}
                             isRunning={isRunning}
                             eta={etaMs != null ? { remainingMs: etaMs } : undefined}
