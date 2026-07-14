@@ -3,7 +3,7 @@
  * RED phase — the module does not exist yet; tests fail with "module not found".
  */
 import { describe, expect, it } from 'vitest'
-import { computeETA } from '@/lib/utils/etaCalc'
+import { computeETA, estimateRemainingMs } from '@/lib/utils/etaCalc'
 import type { ETAInput } from '@/lib/utils/etaCalc'
 import type { TaskSubtask, StepStats } from '@/lib/types/task'
 
@@ -185,6 +185,39 @@ describe('computeETA', () => {
     const result = computeETA(input)
     expect(result.hasData).toBe(true)
     expect(result.remainingMs).toBe(0)
+  })
+
+  // ─── estimateRemainingMs ─────────────────────────────────────────────────
+
+  it('estimateRemainingMs returns null when done >= total', () => {
+    const stepStats: StepStats = {
+      plan: makeStat(60_000),
+    }
+    expect(estimateRemainingMs(3, 3, stepStats)).toBeNull()
+    expect(estimateRemainingMs(5, 3, stepStats)).toBeNull()
+  })
+
+  it('estimateRemainingMs returns null when stepStats is empty object', () => {
+    expect(estimateRemainingMs(1, 3, {})).toBeNull()
+  })
+
+  it('estimateRemainingMs uses average of all step medians times remaining steps', () => {
+    // stepStats: plan=60 000, implement=120 000 → avg = 90 000
+    // done=1, total=3 → remaining=2 → result = 90 000 * 2 = 180 000
+    const stepStats: StepStats = {
+      plan: makeStat(60_000),
+      implement: makeStat(120_000),
+    }
+    expect(estimateRemainingMs(1, 3, stepStats)).toBeCloseTo(180_000, -1)
+  })
+
+  it('estimateRemainingMs handles single step stat correctly', () => {
+    // stepStats: plan=60 000 only → avg = 60 000
+    // done=0, total=2 → remaining=2 → result = 60 000 * 2 = 120 000
+    const stepStats: StepStats = {
+      plan: makeStat(60_000),
+    }
+    expect(estimateRemainingMs(0, 2, stepStats)).toBeCloseTo(120_000, -1)
   })
 
   it('remainingMs = 0 when all subtasks done or failed (no pending/running)', () => {

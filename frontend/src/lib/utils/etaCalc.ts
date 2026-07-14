@@ -62,3 +62,20 @@ export function computeETA(input: ETAInput): ETAResult {
 
   return { medianTotalMs, paceMultiplier, remainingMs, hasData: true }
 }
+
+/**
+ * Simplified ETA estimate for the runs list — uses average step median × remaining steps.
+ * Returns null when done >= total or when stepStats has no data.
+ */
+export function estimateRemainingMs(
+  done: number,
+  total: number,
+  stepStats: StepStats
+): number | null {
+  if (done >= total) return null
+  const medians = Object.values(stepStats).map((s) => s.medianMs)
+  if (medians.length === 0) return null
+  const avgMedian = medians.reduce((sum, m) => sum + m, 0) / medians.length
+  const remaining = total - done
+  return avgMedian * remaining
+}

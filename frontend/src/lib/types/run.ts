@@ -157,6 +157,7 @@ interface DerivedRunBase {
 }
 export interface RunSummary extends DerivedRunBase {
   memberCount?: number
+  taskProgress?: { done: number; total: number }
 }
 export type TeamRunDetail = TeamRunManifest & DerivedRunBase
 export type ChainRunDetail = ChainRunManifest & DerivedRunBase

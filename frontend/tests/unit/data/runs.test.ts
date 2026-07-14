@@ -263,6 +263,240 @@ describe('run filesystem compatibility and domain semantics', () => {
     expect(() => getRun('fixture-charter', 'current-success')).not.toThrow()
   })
 
+  // ─── listRunsPage taskProgress enrichment ───────────────────────────────────────
+
+describe('listRunsPage taskProgress enrichment', () => {
+  function writeLedger(runDir: string, content: unknown): void {
+    const sessionDir = path.join(runDir, 'session')
+    fs.mkdirSync(sessionDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(sessionDir, 'task-ledger.json'),
+      typeof content === 'string' ? content : JSON.stringify(content)
+    )
+  }
+
+  function makeRunDir(charter: string, runId: string): string {
+    return path.join(root, charter, runId)
+  }
+
+  it('taskProgress is included in listRunsPage items when task-ledger.json exists with valid subtasks', async () => {
+    writeManifest(root, 'charter-a', 'run-ledger-1', {
+      charter: 'charter-a',
+      kind: 'team',
+      run_id: 'run-ledger-1',
+      task: 'task with ledger',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-a', 'run-ledger-1'), {
+      schema_version: 1,
+      task: 'task with ledger',
+      subtasks: [
+        { id: '1', step: 'plan', assignee: 'planner', status: 'done' },
+        { id: '2', step: 'implement', assignee: 'coder', status: 'pending' },
+      ],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-ledger-1')
+    expect(item).toBeDefined()
+    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
+  })
+
+  it('taskProgress is omitted from listRunsPage items when no task-ledger.json file exists', async () => {
+    writeManifest(root, 'charter-a', 'run-no-ledger', {
+      charter: 'charter-a',
+      kind: 'team',
+      run_id: 'run-no-ledger',
+      task: 'no ledger task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-no-ledger')
+    expect(item).toBeDefined()
+    expect(item?.taskProgress).toBeUndefined()
+  })
+
+  it('taskProgress is omitted when task-ledger.json contains invalid JSON', async () => {
+    writeManifest(root, 'charter-b', 'run-bad-json', {
+      charter: 'charter-b',
+      kind: 'team',
+      run_id: 'run-bad-json',
+      task: 'bad json ledger',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-b', 'run-bad-json'), '{not valid json')
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-bad-json')
+    expect(item).toBeDefined()
+    expect(item?.taskProgress).toBeUndefined()
+  })
+
+  it('taskProgress.done counts logical done chains (failed+done retry = 1 done, not 2)', async () => {
+    writeManifest(root, 'charter-c', 'run-retry', {
+      charter: 'charter-c',
+      kind: 'team',
+      run_id: 'run-retry',
+      task: 'retry task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-c', 'run-retry'), {
+      schema_version: 1,
+      task: 'retry task',
+      subtasks: [
+        { id: 'st-1', step: 'plan', assignee: 'planner', status: 'failed' },
+        { id: 'st-1-r1', step: 'plan', assignee: 'planner', status: 'done', retry_of: 'st-1' },
+      ],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-retry')
+    // failed+done retry = 1 logical chain, done = 1
+    expect(item?.taskProgress).toEqual({ done: 1, total: 1 })
+  })
+
+  it('taskProgress.total equals number of logical chains (not raw subtask count)', async () => {
+    writeManifest(root, 'charter-c', 'run-chains', {
+      charter: 'charter-c',
+      kind: 'team',
+      run_id: 'run-chains',
+      task: 'chain count task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-c', 'run-chains'), {
+      schema_version: 1,
+      task: 'chain count task',
+      subtasks: [
+        // chain 1: 3 raw subtasks but 1 logical chain
+        { id: 'a1', step: 'plan', assignee: 'p', status: 'failed' },
+        { id: 'a2', step: 'plan', assignee: 'p', status: 'failed', retry_of: 'a1' },
+        { id: 'a3', step: 'plan', assignee: 'p', status: 'done', retry_of: 'a2' },
+        // chain 2: standalone pending
+        { id: 'b1', step: 'impl', assignee: 'c', status: 'pending' },
+      ],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-chains')
+    // 4 raw subtasks, but only 2 logical chains
+    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
+  })
+
+  it('taskProgress is omitted when task-ledger.json has unknown schema_version', async () => {
+    writeManifest(root, 'charter-d', 'run-schema', {
+      charter: 'charter-d',
+      kind: 'team',
+      run_id: 'run-schema',
+      task: 'schema version task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-d', 'run-schema'), {
+      schema_version: 99,
+      task: 'schema version task',
+      subtasks: [
+        { id: '1', step: 'plan', assignee: 'planner', status: 'done' },
+      ],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-schema')
+    expect(item).toBeDefined()
+    expect(item?.taskProgress).toBeUndefined()
+  })
+
+  it('taskProgress is omitted when subtasks array is empty', async () => {
+    writeManifest(root, 'charter-d', 'run-empty-subs', {
+      charter: 'charter-d',
+      kind: 'team',
+      run_id: 'run-empty-subs',
+      task: 'empty subtasks',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-d', 'run-empty-subs'), {
+      schema_version: 1,
+      task: 'empty subtasks',
+      subtasks: [],
+    })
+    const { listRunsPage } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((r) => r.run_id === 'run-empty-subs')
+    expect(item).toBeDefined()
+    expect(item?.taskProgress).toBeUndefined()
+  })
+
+  it('getRun() does NOT include taskProgress (enrichment is listRunsPage-only)', async () => {
+    writeManifest(root, 'charter-e', 'run-getrun', {
+      charter: 'charter-e',
+      kind: 'team',
+      run_id: 'run-getrun',
+      task: 'getrun task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      team_state: 'running',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-e', 'run-getrun'), {
+      schema_version: 1,
+      task: 'getrun task',
+      subtasks: [
+        { id: '1', step: 'plan', assignee: 'planner', status: 'done' },
+      ],
+    })
+    const { getRun } = await data()
+    const run = getRun('charter-e', 'run-getrun') as Record<string, unknown>
+    expect(run).not.toBeNull()
+    expect(run.taskProgress).toBeUndefined()
+  })
+
+  it('getStats() result for a run with a task-ledger does not throw or add taskProgress', async () => {
+    writeManifest(root, 'charter-e', 'run-stats', {
+      charter: 'charter-e',
+      kind: 'team',
+      run_id: 'run-stats',
+      task: 'stats task',
+      workDir: '/tmp',
+      started: new Date().toISOString(),
+      completed: new Date().toISOString(),
+      outcome: 'success',
+      team_state: 'completed',
+      members: [],
+    })
+    writeLedger(makeRunDir('charter-e', 'run-stats'), {
+      schema_version: 1,
+      task: 'stats task',
+      subtasks: [
+        { id: '1', step: 'plan', assignee: 'planner', status: 'done' },
+      ],
+    })
+    const { getStats } = await data()
+    expect(() => getStats()).not.toThrow()
+    const stats = getStats() as Record<string, unknown>
+    expect(stats.taskProgress).toBeUndefined()
+  })
+})
+
   it('retains valid communications before and after malformed and trailing partial lines', async () => {
     const { getRunSession } = await data()
     const session = getRunSession('fixture-charter', 'current-success') as Record<string, unknown>

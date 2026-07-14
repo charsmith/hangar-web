@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { format, parseISO, isToday, subDays, startOfDay } from 'date-fns'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample } from '../types/task'
+import { computeTaskProgress } from '../utils/retryChains'
 import type {
   ChainRunStep,
   ComsEvent,
@@ -219,7 +220,31 @@ function normalizedCost(manifest: RunManifest): number | null {
 function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
-  return {
+
+  // Compute taskProgress from task-ledger.json if present
+  let taskProgress: { done: number; total: number } | undefined
+  const sessionDir = resolveSessionDir(runDir)
+  const ledgerPath = path.join(sessionDir, 'task-ledger.json')
+  if (fs.existsSync(ledgerPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(ledgerPath, 'utf-8')) as unknown
+      if (
+        isRecord(raw) &&
+        raw.schema_version === 1 &&
+        Array.isArray(raw.subtasks) &&
+        raw.subtasks.length > 0
+      ) {
+        const progress = computeTaskProgress(raw.subtasks as TaskSubtask[])
+        if (progress.total > 0) {
+          taskProgress = progress
+        }
+      }
+    } catch {
+      // parse error → omit taskProgress
+    }
+  }
+
+  const result: RunSummary = {
     charter: manifest.charter,
     kind: manifest.kind,
     run_id: manifest.run_id,
@@ -235,6 +260,8 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
     targetDir: resolveTargetDir(manifest, runDir),
   }
+  if (taskProgress !== undefined) result.taskProgress = taskProgress
+  return result
 }
 
 export function collectAllRuns(): RunSummary[] {
@@ -291,7 +318,9 @@ export function getRun(charter: string, runId: string): RunDetail | null {
   const runDir = path.join(getTeamsDir(), charter, runId)
   const manifest = readRunManifest(runDir)
   if (!manifest) return null
-  return { ...manifest, ...toSummary(manifest, runDir) } as RunDetail
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { taskProgress: _tp, ...summary } = toSummary(manifest, runDir)
+  return { ...manifest, ...summary } as RunDetail
 }
 export function getRunInput(charter: string, runId: string): string | null {
   try {
