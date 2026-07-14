@@ -222,27 +222,13 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
 
-  // Compute taskProgress from task-ledger.json if present
+  // Compute taskProgress via getRunTaskLedger — handles V1, unversioned heuristics,
+  // bare arrays, and stale-running normalisation consistently with the Tasks tab.
   let taskProgress: TaskProgress | undefined
-  const sessionDir = resolveSessionDir(runDir)
-  const ledgerPath = path.join(sessionDir, 'task-ledger.json')
-  if (fs.existsSync(ledgerPath)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(ledgerPath, 'utf-8')) as unknown
-      if (
-        isRecord(raw) &&
-        raw.schema_version === 1 &&
-        Array.isArray(raw.subtasks) &&
-        raw.subtasks.length > 0
-      ) {
-        const progress = computeTaskProgress(raw.subtasks as TaskSubtask[])
-        if (progress.total > 0) {
-          taskProgress = progress
-        }
-      }
-    } catch {
-      // parse error → omit taskProgress
-    }
+  const ledger = getRunTaskLedger(manifest.charter, manifest.run_id)
+  if (ledger && ledger.subtasks.length > 0) {
+    const progress = computeTaskProgress(ledger.subtasks)
+    if (progress.total > 0) taskProgress = progress
   }
 
   const result: RunSummary = {
