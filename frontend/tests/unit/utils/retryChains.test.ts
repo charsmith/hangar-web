@@ -157,4 +157,79 @@ describe('computeTaskProgress', () => {
     // skipped = 0 done for that chain, done = 1 done → total: 2, done: 1
     expect(computeTaskProgress(subtasks)).toEqual({ done: 1, total: 2 })
   })
+
+  // ─── runningStep (new field) ──────────────────────────────────────────────
+
+  it('returns runningStep with the correct step name when the last chain member has status=running and started_at', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'implement', status: 'running', started_at: '2026-01-01T00:00:00Z' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeDefined()
+    expect(result.runningStep?.step).toBe('implement')
+  })
+
+  it('runningStep.startedAt matches the running subtask\'s started_at ISO string', () => {
+    const startedAt = '2026-06-15T12:34:56Z'
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running', started_at: startedAt }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep?.startedAt).toBe(startedAt)
+  })
+
+  it('runningStep is undefined when all chains have status=done', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'done' }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'done' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeUndefined()
+  })
+
+  it('runningStep is undefined when all chains have status=pending', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'pending' }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'pending' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeUndefined()
+  })
+
+  it('runningStep is undefined when all chains have status=failed', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', status: 'failed' }),
+      makeSubtask({ id: 'st-2', step: 'impl', status: 'failed' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeUndefined()
+  })
+
+  it('runningStep is undefined when the running subtask has no started_at field', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running' }), // no started_at
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeUndefined()
+  })
+
+  it('for a retry chain (failed→running), runningStep.step is the retry member\'s step name, not the failed predecessor\'s', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'failed' }),
+      makeSubtask({ id: 'st-1-r1', step: 'plan-retry', status: 'running', started_at: '2026-01-01T00:00:00Z', retry_of: 'st-1' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    expect(result.runningStep).toBeDefined()
+    expect(result.runningStep?.step).toBe('plan-retry')
+  })
+
+  it('when multiple chains are logically running, runningStep uses the first running chain\'s running subtask', () => {
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'alpha', status: 'running', started_at: '2026-01-01T00:00:00Z' }),
+      makeSubtask({ id: 'st-2', step: 'beta',  status: 'running', started_at: '2026-01-01T00:01:00Z' }),
+    ]
+    const result = computeTaskProgress(subtasks)
+    // 'alpha' is the first chain in insertion order
+    expect(result.runningStep?.step).toBe('alpha')
+  })
 })

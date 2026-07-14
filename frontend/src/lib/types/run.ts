@@ -155,9 +155,22 @@ interface DerivedRunBase {
   durationMs?: number
   targetDir?: string
 }
+export interface RunningStep {
+  /** Step name — key into StepStats for median lookup */
+  step: string
+  /** ISO 8601 timestamp of when this step started */
+  startedAt: string
+}
+
+export interface TaskProgress {
+  done: number
+  total: number
+  runningStep?: RunningStep
+}
+
 export interface RunSummary extends DerivedRunBase {
   memberCount?: number
-  taskProgress?: { done: number; total: number }
+  taskProgress?: TaskProgress
 }
 export type TeamRunDetail = TeamRunManifest & DerivedRunBase
 export type ChainRunDetail = ChainRunManifest & DerivedRunBase

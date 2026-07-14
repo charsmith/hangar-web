@@ -360,3 +360,136 @@ describe('TaskProgress', () => {
     expect(badge.className).not.toMatch(/blue|green|emerald|sky/i)
   })
 })
+
+// ─── Within-step interpolation (new feature) ──────────────────────────────────
+
+describe('TaskProgress — within-step interpolation', () => {
+  const STEP_STATS_WITH_DATA: StepStats = {
+    plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 },
+  }
+
+  beforeEach(() => {
+    mockComputeETA.mockReturnValue({
+      medianTotalMs: 0,
+      paceMultiplier: 1,
+      remainingMs: 0,
+      hasData: false,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  it('renders without crashing when a running subtask with started_at and stepStats is present', () => {
+    const startedAt = new Date(Date.now()).toISOString()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'done' }),
+      makeSubtask({ id: 'st-2', step: 'plan', status: 'running', started_at: startedAt }),
+    ]
+    expect(() =>
+      render(
+        <TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />
+      )
+    ).not.toThrow()
+  })
+
+  it('aria-valuenow equals Math.round(doneLogical/totalLogical*100) on initial render (base percent, before interval fires)', () => {
+    vi.useFakeTimers()
+    const startedAt = new Date(Date.now()).toISOString()
+    // 1 done chain, 1 running chain → doneLogical=1, totalLogical=2, base=50
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'done' }),
+      makeSubtask({ id: 'st-2', step: 'plan', status: 'running', started_at: startedAt }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />)
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(50)
+  })
+
+  it('after 1000ms fake timer advance, aria-valuenow is greater than base pct for running step with known predictedMs', () => {
+    vi.useFakeTimers()
+    const startedAt = new Date(Date.now()).toISOString()
+    // doneLogical=1, totalLogical=2 → base=50%, stepWidth=50%
+    // After 1s: stepFraction=min(1000/60000,0.99)≈0.0167, increase≈0.83 → aria=51
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'review', status: 'done' }),
+      makeSubtask({ id: 'st-2', step: 'plan',   status: 'running', started_at: startedAt }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />)
+    const before = Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))
+    act(() => { vi.advanceTimersByTime(1_000) })
+    const after = Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))
+    expect(after).toBeGreaterThan(before)
+  })
+
+  it('falls back to static pct (aria-valuenow = Math.round(done/total*100)) when no running subtask exists', () => {
+    vi.useFakeTimers()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan',   status: 'done' }),
+      makeSubtask({ id: 'st-2', step: 'review',  status: 'pending' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />)
+    // base = Math.round(1/2*100) = 50
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(50)
+    act(() => { vi.advanceTimersByTime(5_000) })
+    // Still 50 — no running step to interpolate
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(50)
+  })
+
+  it('falls back to static pct when stepStats is empty {}', () => {
+    vi.useFakeTimers()
+    const startedAt = new Date(Date.now()).toISOString()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running', started_at: startedAt }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
+    const base = Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))
+    act(() => { vi.advanceTimersByTime(5_000) })
+    // getPredictedMs returns null → no interpolation → stays at static pct
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(base)
+  })
+
+  it('falls back to static pct when running subtask started_at is an invalid date string (isNaN guard)', () => {
+    vi.useFakeTimers()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running', started_at: 'NOT-A-DATE' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />)
+    const base = Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))
+    act(() => { vi.advanceTimersByTime(5_000) })
+    // isNaN guard fires → no interpolation → stays at static pct
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(base)
+  })
+
+  it('aria-valuenow is always an integer (Math.round applied, no float displayed)', () => {
+    vi.useFakeTimers()
+    const startedAt = new Date(Date.now()).toISOString()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running', started_at: startedAt }),
+      makeSubtask({ id: 'st-2', step: 'review', status: 'pending' }),
+      makeSubtask({ id: 'st-3', step: 'impl',   status: 'pending' }),
+    ]
+    render(<TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />)
+    act(() => { vi.advanceTimersByTime(15_000) }) // mid-interpolation
+    const raw = screen.getByRole('progressbar').getAttribute('aria-valuenow') ?? ''
+    // Must be a string representation of an integer (no decimal point)
+    expect(raw).toMatch(/^\d+$/)
+  })
+
+  it('clearInterval is called on unmount — no timer leak', () => {
+    vi.useFakeTimers()
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
+    const startedAt = new Date(Date.now()).toISOString()
+    const subtasks = [
+      makeSubtask({ id: 'st-1', step: 'plan', status: 'running', started_at: startedAt }),
+    ]
+    const { unmount } = render(
+      <TaskProgress tasks={subtasks} stepStats={STEP_STATS_WITH_DATA} runStarted={RUN_STARTED} />
+    )
+    unmount()
+    // The interpolation useEffect cleanup must call clearInterval
+    expect(clearIntervalSpy).toHaveBeenCalled()
+    clearIntervalSpy.mockRestore()
+  })
+})
