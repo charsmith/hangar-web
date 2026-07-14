@@ -1,6 +1,6 @@
 export type TeamState = 'starting' | 'running' | 'suspended' | 'completed' | 'failed' | 'killed'
 export type ProducerOutcome =
-  'success' | 'rejected' | 'completed' | 'error' | 'partial' | 'running' | 'delivery_failed'
+  'success' | 'rejected' | 'completed' | 'error' | 'partial' | 'running' | 'delivery_failed' | 'merge_failed'
 /** @deprecated use ProducerOutcome */
 export type RunOutcome = ProducerOutcome
 export type DisplayStatus = TeamState | 'partial' | 'rejected'

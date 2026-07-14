@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { formatDistanceToNow } from 'date-fns'
+import { LiveRelativeTime } from '@/components/ui/LiveRelativeTime'
 import { useRuns } from '@/lib/api'
 import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
@@ -104,7 +104,7 @@ export function RecentRunsTable() {
                     <DurationDisplay durationMs={run.durationMs} />
                   </td>
                   <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
-                    {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                    <LiveRelativeTime ts={run.started} />
                   </td>
                 </tr>
               ))}

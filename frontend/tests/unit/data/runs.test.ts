@@ -522,4 +522,27 @@ describe('listRunsPage taskProgress enrichment', () => {
     fs.writeFileSync(path.join(legacy, 'blackboard.md'), 'legacy board')
     expect(getRunSessionMd('fixture-charter', 'legacy-team', 'blackboard')).toBe('legacy board')
   })
+
+  it('accepts merge_failed outcome and resolves to partial status and result', async () => {
+    writeManifest(root, 'states', 'merge-failed', {
+      charter: 'states',
+      kind: 'chain',
+      run_id: 'merge-failed',
+      task: 'merge failed run',
+      started: '2026-07-14T10:00:00Z',
+      completed: '2026-07-14T10:05:00Z',
+      outcome: 'merge_failed',
+      steps: [],
+      cost: null,
+    })
+    const { getRun } = await data()
+    const run = getRun('states', 'merge-failed')
+    // Test 7: parseManifest accepts merge_failed (not silently dropped)
+    expect(run).not.toBeNull()
+    expect((run as Record<string, unknown>)?.outcome).toBe('merge_failed')
+    // Test 8: resolveDisplayStatus → 'partial'
+    expect((run as Record<string, unknown>)?.status).toBe('partial')
+    // Test 9: resolveRunResult → 'partial'
+    expect((run as Record<string, unknown>)?.result).toBe('partial')
+  })
 })

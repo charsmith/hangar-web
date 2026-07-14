@@ -3,7 +3,8 @@
 import { use, useState, useCallback, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { formatDistanceToNow, format } from 'date-fns'
+import { format } from 'date-fns'
+import { LiveRelativeTime } from '@/components/ui/LiveRelativeTime'
 import * as Tabs from '@radix-ui/react-tabs'
 import {
   useRunDetail,
@@ -551,7 +552,7 @@ function RunDetailPageInner({ params }: PageProps) {
           <h1 className="text-lg font-semibold text-[oklch(0.95_0.005_250)] font-mono">{run_id}</h1>
           {run && (
             <p className="text-sm text-[oklch(0.58_0.010_250)] mt-0.5">
-              {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+              <LiveRelativeTime ts={run.started} />
             </p>
           )}
         </div>

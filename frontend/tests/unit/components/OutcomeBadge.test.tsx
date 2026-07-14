@@ -75,3 +75,25 @@ describe('separate lifecycle and result badges', () => {
     expect(screen.queryByText('success')).not.toBeInTheDocument()
   })
 })
+
+describe('OutcomeBadge merge_failed outcome', () => {
+  it('renders the label "merge failed" when outcome is merge_failed', async () => {
+    const { OutcomeBadge } = await import('@/components/ui/OutcomeBadge')
+    render(<OutcomeBadge outcome="merge_failed" />)
+    expect(screen.getByText('merge failed')).toBeInTheDocument()
+  })
+
+  it('applies amber styling when outcome is merge_failed', async () => {
+    const { OutcomeBadge } = await import('@/components/ui/OutcomeBadge')
+    render(<OutcomeBadge outcome="merge_failed" />)
+    const el = screen.getByText('merge failed')
+    expect(el).toHaveClass('text-amber-300')
+    expect(el).toHaveClass('bg-amber-400/15')
+  })
+
+  it('delivery_failed still renders "failed" as a regression guard', async () => {
+    const { OutcomeBadge } = await import('@/components/ui/OutcomeBadge')
+    render(<OutcomeBadge outcome="delivery_failed" />)
+    expect(screen.getByText('failed')).toBeInTheDocument()
+  })
+})

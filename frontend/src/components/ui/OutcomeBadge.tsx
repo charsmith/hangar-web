@@ -37,6 +37,17 @@ export function OutcomeBadge({
   outcome?: ProducerOutcome | null
   className?: string
 }) {
+  // merge_failed: amber badge with exact label — not a DisplayStatus, render directly
+  if (outcome === 'merge_failed') {
+    return (
+      <span
+        className={cn(BASE, 'border-amber-400/30 bg-amber-400/15 text-amber-300', className)}
+      >
+        merge failed
+      </span>
+    )
+  }
+
   const status: DisplayStatus =
     outcome === 'success' || outcome === 'completed'
       ? 'completed'

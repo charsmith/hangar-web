@@ -2,7 +2,7 @@
 
 import { useState, useCallback } from 'react'
 import Link from 'next/link'
-import { formatDistanceToNow } from 'date-fns'
+import { LiveRelativeTime } from '@/components/ui/LiveRelativeTime'
 import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useRuns, useCharters } from '@/lib/api'
 import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
@@ -231,7 +231,7 @@ export default function RunsPage() {
                         {run.memberCount ?? '—'}
                       </td>
                       <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
-                        {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                        <LiveRelativeTime ts={run.started} />
                       </td>
                     </tr>
                   )
