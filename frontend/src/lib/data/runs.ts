@@ -571,7 +571,7 @@ export function getRunTaskLedger(charter: string, runId: string): TaskLedger | n
 
   if (sv === undefined) {
     // Unversioned legacy — apply heuristics
-    return normalizeUnversioned(raw)
+    return markStaleRunningSteps(normalizeUnversioned(raw))
   }
 
   if (sv === 1) {
@@ -588,14 +588,30 @@ export function getRunTaskLedger(charter: string, runId: string): TaskLedger | n
         if (subtask === null) { allValid = false; break }
         subtasks.push(subtask)
       }
-      if (allValid) return { task: raw['task'], subtasks }
+      if (allValid) return markStaleRunningSteps({ task: raw['task'], subtasks })
     }
     // Fall back to heuristics for non-compliant schema_version:1 ledgers
-    return normalizeUnversioned(raw)
+    return markStaleRunningSteps(normalizeUnversioned(raw))
   }
 
   // Unknown schema_version (> 1 or unrecognised type) — refuse to parse
   return null
+}
+
+// Steps stuck in "running" for longer than this are considered abandoned.
+// Covers crashed/orphaned runs where the coordinator never updated the ledger.
+const STALE_RUNNING_THRESHOLD_MS = 6 * 60 * 60 * 1000 // 6 hours
+
+function markStaleRunningSteps(ledger: TaskLedger): TaskLedger {
+  const now = Date.now()
+  const subtasks = ledger.subtasks.map((s) => {
+    if (s.status !== 'running') return s
+    if (!s.started_at) return s
+    const age = now - Date.parse(s.started_at)
+    if (age > STALE_RUNNING_THRESHOLD_MS) return { ...s, status: 'failed' as const }
+    return s
+  })
+  return { ...ledger, subtasks }
 }
 
 export function getCharterStepStats(charter: string): StepStats {
