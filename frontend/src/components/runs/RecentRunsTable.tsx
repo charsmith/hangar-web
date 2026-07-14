@@ -8,6 +8,7 @@ import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
 import { truncate, shortRunId } from '@/lib/utils'
+import { RunProgressBar } from '@/components/runs/RunProgressBar'
 
 export function RecentRunsTable() {
   const { data, isLoading, error } = useRuns({ page: 1, page_size: 10 })
@@ -77,6 +78,14 @@ export function RecentRunsTable() {
                     >
                       {truncate(run.task, 80)}
                     </Link>
+                    {run.taskProgress && (
+                      <RunProgressBar
+                        done={run.taskProgress.done}
+                        total={run.taskProgress.total}
+                        charter={run.charter}
+                        isRunning={run.status === 'running'}
+                      />
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex gap-1">
