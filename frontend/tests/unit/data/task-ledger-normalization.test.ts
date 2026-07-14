@@ -77,43 +77,55 @@ describe('getRunTaskLedger — V1 path', () => {
     expect(result!.subtasks[0].status).toBe('done')
   })
 
-  it('returns null when V1 subtasks is a non-array string', async () => {
+  it('falls back to heuristics when V1 subtasks is a non-array string', async () => {
     writeLedger(root, 'c', 'r1', {
       schema_version: 1,
       task: 'test',
       subtasks: 'nope',
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('c', 'r1')).toBeNull()
+    // strict V1 fails (subtasks not array) → heuristic fallback → empty subtasks
+    const result = getRunTaskLedger('c', 'r1')
+    expect(result).not.toBeNull()
+    expect(result!.subtasks).toHaveLength(0)
   })
 
-  it('returns null when V1 task field is missing', async () => {
+  it('falls back to heuristics when V1 task field is missing', async () => {
     writeLedger(root, 'c', 'r1', {
       schema_version: 1,
       subtasks: [],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('c', 'r1')).toBeNull()
+    // strict V1 fails (task not string) → heuristic fallback → empty task string
+    const result = getRunTaskLedger('c', 'r1')
+    expect(result).not.toBeNull()
+    expect(result!.task).toBe('')
   })
 
-  it('returns null when V1 subtask is missing step', async () => {
+  it('falls back to heuristics when V1 subtask is missing step (uses name→step mapping)', async () => {
     writeLedger(root, 'c', 'r1', {
       schema_version: 1,
       task: 't',
-      subtasks: [{ id: 's1', assignee: 'a', status: 'pending' }],
+      subtasks: [{ id: 's1', name: 'Plan', assignee: 'a', status: 'pending' }],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('c', 'r1')).toBeNull()
+    // strict V1 fails (step missing) → heuristic maps name→step
+    const result = getRunTaskLedger('c', 'r1')
+    expect(result).not.toBeNull()
+    expect(result!.subtasks[0].step).toBe('Plan')
   })
 
-  it('returns null when V1 subtask has invalid status', async () => {
+  it('falls back to heuristics when V1 subtask has non-standard status', async () => {
     writeLedger(root, 'c', 'r1', {
       schema_version: 1,
       task: 't',
-      subtasks: [{ id: 's1', step: 'x', assignee: 'a', status: 'badstatus' }],
+      subtasks: [{ id: 's1', step: 'x', assignee: 'a', status: 'dispatched' }],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('c', 'r1')).toBeNull()
+    // strict V1 fails (status not in enum) → heuristic normalises dispatched→running
+    const result = getRunTaskLedger('c', 'r1')
+    expect(result).not.toBeNull()
+    expect(result!.subtasks[0].status).toBe('running')
   })
 
   it('returns valid TaskLedger when V1 subtask has status "skipped"', async () => {
@@ -140,14 +152,17 @@ describe('getRunTaskLedger — V1 path', () => {
     expect(result!.subtasks[0].retry_of).toBe('prev-id')
   })
 
-  it('returns null when V1 subtask has non-string retry_of (e.g. 42)', async () => {
+  it('falls back to heuristics when V1 subtask has non-string retry_of (e.g. 42)', async () => {
     writeLedger(root, 'c', 'r1', {
       schema_version: 1,
       task: 't',
       subtasks: [{ id: 's1', step: 'plan', assignee: 'a', status: 'done', retry_of: 42 }],
     })
     const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('c', 'r1')).toBeNull()
+    // strict V1 fails (retry_of not string) → heuristic fallback → retry_of omitted
+    const result = getRunTaskLedger('c', 'r1')
+    expect(result).not.toBeNull()
+    expect(result!.subtasks[0].retry_of).toBeUndefined()
   })
 })
 

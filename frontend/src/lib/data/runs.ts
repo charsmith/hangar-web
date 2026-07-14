@@ -479,6 +479,7 @@ const STATUS_MAP: Record<string, TaskSubtask['status']> = {
   blocked: 'failed',
   running: 'running',
   in_progress: 'running',
+  dispatched: 'running',
   skipped: 'skipped',
   not_needed: 'skipped',
 }
@@ -574,16 +575,23 @@ export function getRunTaskLedger(charter: string, runId: string): TaskLedger | n
   }
 
   if (sv === 1) {
-    // V1 strict validation
-    if (typeof raw['task'] !== 'string') return null
-    if (!Array.isArray(raw['subtasks'])) return null
-    const subtasks: TaskSubtask[] = []
-    for (const item of raw['subtasks']) {
-      const subtask = validateV1Subtask(item)
-      if (subtask === null) return null
-      subtasks.push(subtask)
+    // V1 strict validation — attempt first.
+    // If any subtask fails strict validation (coordinator used wrong field names
+    // despite writing schema_version:1), fall back to heuristics rather than
+    // returning null. A compliant V1 ledger is preferred; a non-compliant one
+    // with schema_version:1 is still more useful than nothing.
+    if (typeof raw['task'] === 'string' && Array.isArray(raw['subtasks'])) {
+      const subtasks: TaskSubtask[] = []
+      let allValid = true
+      for (const item of raw['subtasks']) {
+        const subtask = validateV1Subtask(item)
+        if (subtask === null) { allValid = false; break }
+        subtasks.push(subtask)
+      }
+      if (allValid) return { task: raw['task'], subtasks }
     }
-    return { task: raw['task'], subtasks }
+    // Fall back to heuristics for non-compliant schema_version:1 ledgers
+    return normalizeUnversioned(raw)
   }
 
   // Unknown schema_version (> 1 or unrecognised type) — refuse to parse
