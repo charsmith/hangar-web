@@ -62,7 +62,9 @@ function formatDuration(ms: number): string {
 }
 
 export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs }: TaskProgressProps) {
-  const subtasks = tasks
+  const subtasks = [...tasks].sort((a, b) =>
+    a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' })
+  )
   const chains = buildRetryChains(subtasks)
   const totalLogical = chains.length
   const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
