@@ -4,11 +4,13 @@ import { useState, useEffect } from 'react'
 import { computeETA } from '@/lib/utils/etaCalc'
 import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import { computeInterpolatedPercent, getPredictedMs } from '@/lib/utils/interpolatedProgress'
-import type { TaskSubtask, StepStats } from '@/lib/types/task'
+import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
+import { normalizeStepLabel } from '@/lib/utils/normalizeStepLabel'
 
 export interface TaskProgressProps {
   tasks: TaskSubtask[]
   stepStats: StepStats
+  assigneeStats?: AssigneeStats
   /** ISO string of run start — used as base for live elapsed display */
   runStarted: string
   /** Median total run duration for this charter — used as fallback ETA before any steps complete */
@@ -59,14 +61,14 @@ function formatDuration(ms: number): string {
   return `${s}s`
 }
 
-export function TaskProgress({ tasks, stepStats, runStarted, runMedianMs }: TaskProgressProps) {
+export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs }: TaskProgressProps) {
   const subtasks = tasks
   const chains = buildRetryChains(subtasks)
   const totalLogical = chains.length
   const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
   const staticPct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
-  const eta = computeETA({ subtasks, stepStats, runMedianMs, runStarted })
+  const eta = computeETA({ subtasks, stepStats, assigneeStats, runMedianMs, runStarted })
 
   // Derive the currently-running subtask from chains
   const runningChain = chains.find((c) => logicalStatus(c) === 'running')
@@ -136,7 +138,7 @@ export function TaskProgress({ tasks, stepStats, runStarted, runMedianMs }: Task
         {chains.flatMap((chain) =>
           chain.map((subtask) => {
             const isRetry = Boolean(subtask.retry_of)
-            const stat = stepStats[subtask.step]
+            const stat = stepStats[normalizeStepLabel(subtask.step)]
             let durationMs: number | null = null
             let isSlow = false
             if (subtask.status === 'done' && subtask.started_at && subtask.completed_at) {

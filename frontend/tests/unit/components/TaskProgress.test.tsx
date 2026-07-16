@@ -493,3 +493,38 @@ describe('TaskProgress — within-step interpolation', () => {
     clearIntervalSpy.mockRestore()
   })
 })
+
+// ─── Assignee fallback ETA ─────────────────────────────────────────────────
+
+describe('TaskProgress — assignee fallback ETA', () => {
+  beforeEach(() => {
+    mockComputeETA.mockReturnValue({
+      medianTotalMs: 90_000,
+      paceMultiplier: 1.0,
+      remainingMs: 90_000,
+      hasData: true,
+    })
+  })
+
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('pending step absent from stepStats but assignee in assigneeStats renders non-zero ETA', () => {
+    const assigneeStats = { implementer: { samples: [], medianMs: 90_000 } }
+    render(
+      <TaskProgress
+        tasks={[makeSubtask({ id: 'st-1', step: 'novel-task', assignee: 'implementer', status: 'pending' })]}
+        stepStats={EMPTY_STATS}
+        runStarted={RUN_STARTED}
+        assigneeStats={assigneeStats}
+      />
+    )
+    // computeETA must have been called with assigneeStats included
+    expect(mockComputeETA).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeStats: expect.any(Object) })
+    )
+    // ETA section should be visible (hasData=true, remainingMs=90_000)
+    expect(screen.getByText(/remaining/i)).toBeInTheDocument()
+  })
+})

@@ -92,3 +92,39 @@ describe('getPredictedMs', () => {
     expect(getPredictedMs('unknown-step', stepStats)).toBe(60_000)
   })
 })
+
+// ─── getPredictedMs — normalized step lookup ─────────────────────────────────
+
+describe('getPredictedMs — normalized step lookup', () => {
+  it('resolves step with em-dash suffix to normalized key in stepStats', () => {
+    // 'plan — detail' should normalize to 'plan' → medianMs 60 000.
+    // Use two-entry stepStats so fallback average (90 000) differs from the normalized result (60 000).
+    // Without normalization: 'plan — detail' absent → fallback avg = (60 000 + 120 000) / 2 = 90 000 → FAIL
+    // With normalization: 'plan — detail' → 'plan' → 60 000 → PASS
+    const stepStats: StepStats = {
+      plan:   { samples: [], medianMs: 60_000,  p75Ms: 75_000,  slowThresholdMs: 90_000 },
+      review: { samples: [], medianMs: 120_000, p75Ms: 150_000, slowThresholdMs: 180_000 },
+    }
+    expect(getPredictedMs('plan — detail', stepStats)).toBe(60_000)
+  })
+
+  it('resolves step with spaced-hyphen suffix to normalized key in stepStats', () => {
+    // Same discriminating setup as above but with spaced-hyphen separator.
+    // Without normalization: 'plan - detail' absent → fallback avg = 90 000 → FAIL
+    // With normalization: 'plan - detail' → 'plan' → 60 000 → PASS
+    const stepStats: StepStats = {
+      plan:   { samples: [], medianMs: 60_000,  p75Ms: 75_000,  slowThresholdMs: 90_000 },
+      review: { samples: [], medianMs: 120_000, p75Ms: 150_000, slowThresholdMs: 180_000 },
+    }
+    expect(getPredictedMs('plan - detail', stepStats)).toBe(60_000)
+  })
+
+  it('falls back to average of all medians when suffix-stripped label still absent from stepStats', () => {
+    // 'mystery — detail' normalizes to 'mystery', absent from stepStats
+    // fallback = average of all medians = average([60 000]) = 60 000
+    const stepStats: StepStats = {
+      plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 },
+    }
+    expect(getPredictedMs('mystery — detail', stepStats)).toBe(60_000)
+  })
+})

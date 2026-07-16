@@ -2,7 +2,8 @@ import 'server-only'
 import fs from 'fs'
 import path from 'path'
 import { format, parseISO, isToday, subDays, startOfDay } from 'date-fns'
-import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample } from '../types/task'
+import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
+import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { computeTaskProgress } from '../utils/retryChains'
 import type {
   ChainRunStep,
@@ -616,9 +617,10 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
   try {
     runNames = fs.readdirSync(charterDir)
   } catch {
-    return { stepStats: {}, runMedianMs: null }
+    return { stepStats: {}, assigneeStats: {}, runMedianMs: null }
   }
-  const accumulator = new Map<string, StepTimingSample[]>()
+  const stepAccumulator    = new Map<string, StepTimingSample[]>()
+  const assigneeAccumulator = new Map<string, StepTimingSample[]>()
   for (const runName of runNames) {
     const ledger = getRunTaskLedger(charter, runName)
     if (!ledger) continue
@@ -626,19 +628,30 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
       if (subtask.status === 'done' && subtask.started_at && subtask.completed_at) {
         const durationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
         if (!Number.isFinite(durationMs) || durationMs < 0) continue
-        const samples = accumulator.get(subtask.step) ?? []
-        samples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
-        accumulator.set(subtask.step, samples)
+        const normalizedStep = normalizeStepLabel(subtask.step)
+        const stepSamples = stepAccumulator.get(normalizedStep) ?? []
+        stepSamples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
+        stepAccumulator.set(normalizedStep, stepSamples)
+        const assigneeSamples = assigneeAccumulator.get(subtask.assignee) ?? []
+        assigneeSamples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
+        assigneeAccumulator.set(subtask.assignee, assigneeSamples)
       }
     }
   }
   const stepStats: StepStats = {}
-  for (const [step, samples] of accumulator) {
+  for (const [step, samples] of stepAccumulator) {
     const sorted = [...samples].sort((a, b) => a.durationMs - b.durationMs)
     const durations = sorted.map((s) => s.durationMs)
     const medianMs = percentile(durations, 50)
     const p75Ms = percentile(durations, 75)
     stepStats[step] = { samples, medianMs, p75Ms, slowThresholdMs: medianMs * 2 }
+  }
+
+  const assigneeStats: AssigneeStats = {}
+  for (const [assignee, samples] of assigneeAccumulator) {
+    const sorted = [...samples].sort((a, b) => a.durationMs - b.durationMs)
+    const durations = sorted.map((s) => s.durationMs)
+    assigneeStats[assignee] = { samples, medianMs: percentile(durations, 50) }
   }
 
   // Compute median total run duration from completed runs
@@ -654,5 +667,5 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
   runDurations.sort((a, b) => a - b)
   const runMedianMs = runDurations.length >= 2 ? median(runDurations) : null
 
-  return { stepStats, runMedianMs }
+  return { stepStats, assigneeStats, runMedianMs }
 }

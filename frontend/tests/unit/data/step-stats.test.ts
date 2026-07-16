@@ -316,3 +316,206 @@ describe('getRunTaskLedger', () => {
     expect(result!.task).toBe('session layout test')
   })
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// getCharterStepStats — step label normalization
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('getCharterStepStats — step label normalization', () => {
+  it('keys stepStats by normalized label when subtask.step has em-dash suffix', async () => {
+    // Subtask step 'plan — extra detail' should be stored under key 'plan', not under full decorated label
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [{
+        id: 's1', step: 'plan — extra detail', assignee: 'planner', status: 'done',
+        started_at: new Date(BASE).toISOString(),
+        completed_at: new Date(BASE + 10_000).toISOString(),
+      }],
+    })
+    const { getCharterStepStats } = await data()
+    const { stepStats: stats } = getCharterStepStats('my-charter')
+    expect(stats['plan']).toBeDefined()
+    expect(stats['plan — extra detail']).toBeUndefined()
+  })
+
+  it('merges two subtasks with different em-dash suffixes into same normalized key', async () => {
+    // 'plan — v1' (10 000 ms) and 'plan — v2' (20 000 ms) both → 'plan'
+    // single 'plan' entry with 2 samples, medianMs = 15 000
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [
+        {
+          id: 's1', step: 'plan — v1', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE).toISOString(),
+          completed_at: new Date(BASE + 10_000).toISOString(),
+        },
+        {
+          id: 's2', step: 'plan — v2', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE + 10_000).toISOString(),
+          completed_at: new Date(BASE + 30_000).toISOString(),
+        },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const { stepStats: stats } = getCharterStepStats('my-charter')
+    expect(stats['plan']).toBeDefined()
+    expect(stats['plan'].samples).toHaveLength(2)
+    expect(stats['plan'].medianMs).toBe(15_000)
+  })
+
+  it('does not merge steps with different prefixes even if both have suffixes', async () => {
+    // 'plan — x' and 'implement — x' normalize to different keys
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [
+        {
+          id: 's1', step: 'plan — x', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE).toISOString(),
+          completed_at: new Date(BASE + 5_000).toISOString(),
+        },
+        {
+          id: 's2', step: 'implement — x', assignee: 'implementer', status: 'done',
+          started_at: new Date(BASE + 5_000).toISOString(),
+          completed_at: new Date(BASE + 15_000).toISOString(),
+        },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const { stepStats: stats } = getCharterStepStats('my-charter')
+    expect(stats['plan']).toBeDefined()
+    expect(stats['implement']).toBeDefined()
+    expect(Object.keys(stats)).toHaveLength(2)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// getCharterStepStats — assigneeStats
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('getCharterStepStats — assigneeStats', () => {
+  it('returns assigneeStats as empty object when no done subtasks', async () => {
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [{ id: 's1', step: 'plan', assignee: 'planner', status: 'pending' }],
+    })
+    const { getCharterStepStats } = await data()
+    const result = getCharterStepStats('my-charter')
+    expect(result.assigneeStats).toBeDefined()
+    expect(result.assigneeStats).toEqual({})
+  })
+
+  it('builds assigneeStats entry with correct medianMs for single assignee', async () => {
+    // One done subtask for 'planner' with duration 10 000 ms
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [{
+        id: 's1', step: 'plan', assignee: 'planner', status: 'done',
+        started_at: new Date(BASE).toISOString(),
+        completed_at: new Date(BASE + 10_000).toISOString(),
+      }],
+    })
+    const { getCharterStepStats } = await data()
+    const { assigneeStats } = getCharterStepStats('my-charter')
+    expect(assigneeStats['planner']).toBeDefined()
+    expect(assigneeStats['planner'].medianMs).toBe(10_000)
+  })
+
+  it('computes median across multiple samples for same assignee', async () => {
+    // 'planner' does three steps: 4 000 ms, 6 000 ms, 8 000 ms → median = 6 000 ms
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [
+        {
+          id: 's1', step: 'plan', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE).toISOString(),
+          completed_at: new Date(BASE + 4_000).toISOString(),
+        },
+        {
+          id: 's2', step: 'review', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE + 4_000).toISOString(),
+          completed_at: new Date(BASE + 10_000).toISOString(),
+        },
+        {
+          id: 's3', step: 'implement', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE + 10_000).toISOString(),
+          completed_at: new Date(BASE + 18_000).toISOString(),
+        },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const { assigneeStats } = getCharterStepStats('my-charter')
+    expect(assigneeStats['planner'].medianMs).toBe(6_000)
+  })
+
+  it('accumulates samples for multiple distinct assignees independently', async () => {
+    // 'planner' does one step; 'implementer' does one step
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [
+        {
+          id: 's1', step: 'plan', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE).toISOString(),
+          completed_at: new Date(BASE + 5_000).toISOString(),
+        },
+        {
+          id: 's2', step: 'implement', assignee: 'implementer', status: 'done',
+          started_at: new Date(BASE + 5_000).toISOString(),
+          completed_at: new Date(BASE + 15_000).toISOString(),
+        },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const { assigneeStats } = getCharterStepStats('my-charter')
+    expect(assigneeStats['planner']).toBeDefined()
+    expect(assigneeStats['implementer']).toBeDefined()
+  })
+
+  it('assigneeStats samples include contributions from multiple step labels for same assignee', async () => {
+    // 'planner' does 'plan' (5 000 ms) and 'review' (15 000 ms) → 2 samples in assigneeStats
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'run-1', {
+      task: 'test',
+      subtasks: [
+        {
+          id: 's1', step: 'plan', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE).toISOString(),
+          completed_at: new Date(BASE + 5_000).toISOString(),
+        },
+        {
+          id: 's2', step: 'review', assignee: 'planner', status: 'done',
+          started_at: new Date(BASE + 5_000).toISOString(),
+          completed_at: new Date(BASE + 20_000).toISOString(),
+        },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const { assigneeStats } = getCharterStepStats('my-charter')
+    expect(assigneeStats['planner'].samples).toHaveLength(2)
+  })
+
+  it('malformed ledger skipped — does not poison assigneeStats', async () => {
+    // Corrupt JSON in one run dir; valid run alongside — assigneeStats from valid run only
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    const badDir = path.join(root, 'my-charter', 'bad-run', 'session')
+    fs.mkdirSync(badDir, { recursive: true })
+    fs.writeFileSync(path.join(badDir, 'task-ledger.json'), '{not-json}')
+    writeLedger(root, 'my-charter', 'good-run', {
+      task: 'test',
+      subtasks: [{
+        id: 's1', step: 'plan', assignee: 'planner', status: 'done',
+        started_at: new Date(BASE).toISOString(),
+        completed_at: new Date(BASE + 10_000).toISOString(),
+      }],
+    })
+    const { getCharterStepStats } = await data()
+    const { assigneeStats } = getCharterStepStats('my-charter')
+    expect(assigneeStats['planner']).toBeDefined()
+    expect(assigneeStats['planner'].medianMs).toBe(10_000)
+  })
+})

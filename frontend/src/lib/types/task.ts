@@ -31,8 +31,22 @@ export interface StepStatEntry {
 
 export type StepStats = Record<string, StepStatEntry>
 
+// NEW — per-assignee aggregate data for ETA fallback
+export interface AssigneeStatEntry {
+  /** All timing samples across all steps for this assignee. */
+  samples: StepTimingSample[]
+  /** Median duration across all samples for this assignee. */
+  medianMs: number
+}
+
+/** Record keyed by assignee name (e.g. "planner", "implementer"). */
+export type AssigneeStats = Record<string, AssigneeStatEntry>
+
 export interface CharterStats {
   stepStats: StepStats
+  /** Per-assignee median durations — used as fallback when step label is novel.
+   *  Known limitation: samples list grows unbounded for high-volume charters. */
+  assigneeStats: AssigneeStats    // NEW
   /** Median total run duration in ms across completed runs for this charter. null when fewer than 2 completed runs. */
   runMedianMs: number | null
 }

@@ -1,4 +1,5 @@
 import type { StepStats } from '@/lib/types/task'
+import { normalizeStepLabel } from './normalizeStepLabel'
 
 /**
  * Computes the display percentage with within-step interpolation.
@@ -21,7 +22,7 @@ export function computeInterpolatedPercent(
  * Returns null if empty or all medians are zero.
  */
 export function getPredictedMs(stepName: string, stepStats: StepStats): number | null {
-  const entry = stepStats[stepName]
+  const entry = stepStats[normalizeStepLabel(stepName)]
   if (entry && entry.medianMs > 0) return entry.medianMs
 
   const medians = Object.values(stepStats)

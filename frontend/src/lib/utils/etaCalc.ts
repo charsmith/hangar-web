@@ -1,8 +1,10 @@
-import type { TaskSubtask, StepStats } from '@/lib/types/task'
+import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
+import { normalizeStepLabel } from './normalizeStepLabel'
 
 export interface ETAInput {
   subtasks: TaskSubtask[]
   stepStats: StepStats
+  assigneeStats?: AssigneeStats   // NEW
   /** Median total run duration for this charter — used as fallback before any steps complete. */
   runMedianMs?: number | null
   /** ISO string of when the run started — used with runMedianMs to estimate remaining time. */
@@ -44,7 +46,7 @@ export function computeETA(input: ETAInput): ETAResult {
   // Pace multiplier: average of (actual / historical_median) for completed timed steps
   const paceFactors: number[] = []
   for (const s of timedCompleted) {
-    const stat = stepStats[s.step]
+    const stat = stepStats[normalizeStepLabel(s.step)]
     if (!stat || stat.medianMs === 0) continue
     const actual = Date.parse(s.completed_at!) - Date.parse(s.started_at!)
     paceFactors.push(actual / stat.medianMs)
@@ -60,15 +62,21 @@ export function computeETA(input: ETAInput): ETAResult {
   // Remaining: sum medians for pending/running steps × pace
   const remaining = subtasks.filter((s) => s.status === 'pending' || s.status === 'running')
   const remainingMs = remaining.reduce((sum, s) => {
-    const stat = stepStats[s.step]
-    return sum + (stat ? stat.medianMs * paceMultiplier : 0)
+    const normalizedStep = normalizeStepLabel(s.step)
+    const statMs = stepStats[normalizedStep]?.medianMs
+      ?? input.assigneeStats?.[s.assignee]?.medianMs
+      ?? 0
+    return sum + (statMs * paceMultiplier)
   }, 0)
 
   // Historical median total = sum of all step medians
-  const medianTotalMs = subtasks.reduce(
-    (sum, s) => sum + (stepStats[s.step]?.medianMs ?? 0),
-    0
-  )
+  const medianTotalMs = subtasks.reduce((sum, s) => {
+    const normalizedStep = normalizeStepLabel(s.step)
+    const ms = stepStats[normalizedStep]?.medianMs
+      ?? input.assigneeStats?.[s.assignee]?.medianMs
+      ?? 0
+    return sum + ms
+  }, 0)
 
   return { medianTotalMs, paceMultiplier, remainingMs, hasData: true }
 }

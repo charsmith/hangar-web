@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { computeETA, estimateRemainingMs } from '@/lib/utils/etaCalc'
 import type { ETAInput } from '@/lib/utils/etaCalc'
-import type { TaskSubtask, StepStats } from '@/lib/types/task'
+import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -237,5 +237,212 @@ describe('computeETA', () => {
     const result = computeETA(input)
     expect(result.hasData).toBe(true)
     expect(result.remainingMs).toBe(0)
+  })
+})
+
+// ─── Step label normalization ────────────────────────────────────────────────
+
+describe('computeETA — step label normalization', () => {
+  it('resolves pace factor when completed step has decorated label', () => {
+    // stepStats keyed 'plan'; subtask step is 'plan — detail suffix'
+    // normalizeStepLabel should strip the suffix and find the 'plan' stat
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan — detail suffix',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z', // 60 000 ms = medianMs → pace 1.0
+        }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+    }
+    const result = computeETA(input)
+    expect(result.hasData).toBe(true)
+    expect(result.paceMultiplier).toBeCloseTo(1.0, 5)
+  })
+
+  it('resolves remainingMs when pending step has decorated label', () => {
+    // pace from done 'plan' step = 1.0; pending 'review — extra context' maps to 'review' stat
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z', // 60 000 ms, median 60 000 → pace 1.0
+        }),
+        makeSubtask({ id: 'st-2', step: 'review — extra context', status: 'pending' }),
+      ],
+      stepStats: {
+        plan: makeStat(60_000),
+        review: makeStat(100_000),
+      },
+    }
+    const result = computeETA(input)
+    expect(result.remainingMs).toBeGreaterThan(0)
+    expect(result.remainingMs).toBeCloseTo(100_000, -1) // 100 000 * pace 1.0
+  })
+
+  it('two differently-decorated suffixes on same prefix use same stat', () => {
+    // 'plan — v1' (done) and 'plan — v2' (pending) both normalize to 'plan'
+    // pace comes from the done step; remaining from the pending step
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan — v1',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z', // 60 000 ms, median 60 000 → pace 1.0
+        }),
+        makeSubtask({ id: 'st-2', step: 'plan — v2', status: 'pending' }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+    }
+    const result = computeETA(input)
+    expect(result.hasData).toBe(true)
+    expect(result.paceMultiplier).toBeCloseTo(1.0, 5)
+    expect(result.remainingMs).toBeCloseTo(60_000, -1)
+  })
+})
+
+// ─── Assignee fallback ───────────────────────────────────────────────────────
+
+describe('computeETA — assignee fallback', () => {
+  it('uses assigneeStats median when pending step has no normalized stat match', () => {
+    // 'novel-task' absent from stepStats; assignee 'implementer' has medianMs 90_000
+    // pace is 1.0 from 'plan' done step; remainingMs = 90_000 * 1.0
+    const assigneeStats: AssigneeStats = {
+      implementer: { samples: [], medianMs: 90_000 },
+    }
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z', // 60 000 ms, median 60 000 → pace 1.0
+        }),
+        makeSubtask({ id: 'st-2', step: 'novel-task', assignee: 'implementer', status: 'pending' }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+      assigneeStats,
+    }
+    const result = computeETA(input)
+    expect(result.remainingMs).toBeCloseTo(90_000 * result.paceMultiplier, -1)
+  })
+
+  it('contributes 0 when pending step has no stat AND no assignee match', () => {
+    // 'novel-task' absent from stepStats; assignee 'implementer' absent from assigneeStats
+    const assigneeStats: AssigneeStats = {
+      planner: { samples: [], medianMs: 60_000 },
+    }
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z',
+        }),
+        makeSubtask({ id: 'st-2', step: 'novel-task', assignee: 'implementer', status: 'pending' }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+      assigneeStats,
+    }
+    expect(() => computeETA(input)).not.toThrow()
+    const result = computeETA(input)
+    expect(result.remainingMs).toBe(0)
+  })
+
+  it('ETAInput.assigneeStats undefined — no crash, hasData correct', () => {
+    // No assigneeStats field at all; no timed completed steps with stats
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({ id: 'st-1', step: 'novel-task', status: 'pending' }),
+      ],
+      stepStats: {},
+      // assigneeStats intentionally absent
+    }
+    expect(() => computeETA(input)).not.toThrow()
+    const result = computeETA(input)
+    expect(result.hasData).toBe(false)
+  })
+
+  it('assignee fallback is scaled by paceMultiplier', () => {
+    // completed 'plan' step: actual 120 000 ms / median 60 000 ms → pace 2.0
+    // pending 'novel-task' (assignee 'implementer') assigneeStats medianMs 60 000
+    // expectedRemaining = 60 000 * 2.0 = 120 000
+    const assigneeStats: AssigneeStats = {
+      implementer: { samples: [], medianMs: 60_000 },
+    }
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:02:00Z', // 120 000 ms, median 60 000 → pace 2.0
+        }),
+        makeSubtask({ id: 'st-2', step: 'novel-task', assignee: 'implementer', status: 'pending' }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+      assigneeStats,
+    }
+    const result = computeETA(input)
+    expect(result.paceMultiplier).toBeCloseTo(2.0, 5)
+    expect(result.remainingMs).toBeCloseTo(120_000, -1)
+  })
+
+  it('medianTotalMs includes assignee fallback for steps not in stepStats', () => {
+    // 'novel-task' absent from stepStats; assignee 'implementer' medianMs 90 000
+    // medianTotalMs = plan (60 000) + novel-task (90 000 via assignee) = 150 000
+    const assigneeStats: AssigneeStats = {
+      implementer: { samples: [], medianMs: 90_000 },
+    }
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({
+          id: 'st-1',
+          step: 'plan',
+          status: 'done',
+          started_at: '2026-01-01T00:00:00Z',
+          completed_at: '2026-01-01T00:01:00Z', // 60 000 ms, median 60 000 → pace 1.0
+        }),
+        makeSubtask({ id: 'st-2', step: 'novel-task', assignee: 'implementer', status: 'pending' }),
+      ],
+      stepStats: { plan: makeStat(60_000) },
+      assigneeStats,
+    }
+    const result = computeETA(input)
+    expect(result.medianTotalMs).toBe(150_000)
+  })
+})
+
+// ─── runMedianMs fallback regression guard ────────────────────────────────────
+
+describe('computeETA — runMedianMs fallback regression guard', () => {
+  it('still uses runMedianMs when timedCompleted is empty (regression guard)', () => {
+    // All subtasks are pending/running with no done steps → timedCompleted.length === 0
+    // runMedianMs present → should fall back to charter-level estimate
+    const runStarted = new Date(Date.now() - 60_000).toISOString() // started 1 minute ago
+    const input: ETAInput = {
+      subtasks: [
+        makeSubtask({ id: 'st-1', step: 'plan', status: 'pending' }),
+        makeSubtask({ id: 'st-2', step: 'implement', status: 'running', started_at: runStarted }),
+      ],
+      stepStats: { plan: makeStat(60_000), implement: makeStat(120_000) },
+      runMedianMs: 300_000,
+      runStarted,
+    }
+    const result = computeETA(input)
+    expect(result.hasData).toBe(true)
+    expect(result.remainingMs).toBeGreaterThan(0)
   })
 })

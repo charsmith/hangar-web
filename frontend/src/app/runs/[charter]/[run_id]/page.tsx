@@ -636,6 +636,7 @@ function RunDetailPageInner({ params }: PageProps) {
                 <TaskProgress
                   tasks={tasksState.data.subtasks}
                   stepStats={stepStatsState.data.stepStats}
+                  assigneeStats={stepStatsState.data.assigneeStats}
                   runStarted={run?.started ?? ''}
                   runMedianMs={stepStatsState.data.runMedianMs}
                 />

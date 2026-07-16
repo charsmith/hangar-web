@@ -8,7 +8,7 @@ import type {
   RunSummary,
   SessionData,
 } from './types/run'
-import type { TaskLedger, StepStats, CharterStats } from './types/task'
+import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
