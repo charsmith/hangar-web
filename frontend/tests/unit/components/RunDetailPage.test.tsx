@@ -487,6 +487,192 @@ describe('redesigned tab structure', () => {
     })
   })
 
+  describe('Overview tab improvements', () => {
+    // Helpers for subtask mocking
+    const makeSubtasks = () => [
+      { id: 'st-1', step: 'plan', assignee: 'planner', status: 'done' as const },
+      { id: 'st-2', step: 'implement', assignee: 'coder', status: 'done' as const },
+      { id: 'st-3', step: 'review', assignee: 'reviewer', status: 'pending' as const },
+    ]
+
+    // O1: step progress card shows "X / Y complete" for team run with task ledger
+    it('shows step progress card with "X / Y complete" for team run with task ledger', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'completed', completed: '2026-07-11T10:05:00Z' },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: makeSubtasks() },
+        isLoading: false,
+      })
+      await renderPage()
+      // Should render "2 / 3 complete" (2 done out of 3 total)
+      expect(screen.getByText(/2\s*\/\s*3/)).toBeInTheDocument()
+      expect(screen.getByText(/complete/i)).toBeInTheDocument()
+    })
+
+    // O2: step progress card shows inline progress bar when run is running
+    it('step progress card shows inline progress bar when run is running', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'running', completed: null },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: makeSubtasks() },
+        isLoading: false,
+      })
+      await renderPage()
+      // A progress bar div with non-zero width percentage should be present
+      const allDivs = document.querySelectorAll('div[style]')
+      const progressBar = Array.from(allDivs).find((el) => {
+        const style = (el as HTMLElement).style.width
+        return style && style.endsWith('%') && parseFloat(style) > 0
+      })
+      expect(progressBar).toBeTruthy()
+    })
+
+    // O3: step progress card does NOT show progress bar for completed run
+    it('step progress card does NOT show progress bar for completed run', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'completed', completed: '2026-07-11T10:05:00Z' },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: makeSubtasks() },
+        isLoading: false,
+      })
+      await renderPage()
+      // No progress bar div with percentage width style should be present in Overview
+      const tabPanel = document.querySelector('[role="tabpanel"]')
+      const allDivs = tabPanel ? tabPanel.querySelectorAll('div[style]') : []
+      const progressBar = Array.from(allDivs).find((el) => {
+        const style = (el as HTMLElement).style.width
+        return style && style.endsWith('%') && parseFloat(style) > 0
+      })
+      expect(progressBar).toBeUndefined()
+    })
+
+    // O4: step progress card absent when tasksState has no subtasks
+    it('step progress card absent when tasksState has no subtasks', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'running', completed: null },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: [] },
+        isLoading: false,
+      })
+      await renderPage()
+      const tabPanel = document.querySelector('[role="tabpanel"]')
+      expect(tabPanel?.textContent).not.toMatch(/\/.*complete/i)
+    })
+
+    // O5: step progress card absent for chain run
+    it('step progress card absent for chain run', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'chain', status: 'running', steps: [], completed: null },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: makeSubtasks() },
+        isLoading: false,
+      })
+      await renderPage()
+      const tabPanel = document.querySelector('[role="tabpanel"]')
+      expect(tabPanel?.textContent).not.toMatch(/\/.*complete/i)
+    })
+
+    // O6: Duration card shows LiveDurationDisplay (live elapsed) for running run
+    it('Duration card shows live elapsed time (not "—") for running run', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'running', durationMs: undefined, completed: null },
+        isLoading: false,
+      })
+      await renderPage()
+      // LiveDurationDisplay must be rendered — look for its data-testid
+      // When only static DurationDisplay is used, this testid won't exist
+      expect(screen.getByTestId('live-duration')).toBeInTheDocument()
+    })
+
+    // O7: Duration card shows static DurationDisplay for non-running run
+    it('Duration card shows static formatted duration for completed run', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: {
+          ...run,
+          kind: 'team',
+          status: 'completed',
+          durationMs: 95_000,
+          completed: '2026-07-11T10:05:00Z',
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      // 95_000 ms = 1m 35s
+      expect(screen.getByText('1m 35s')).toBeInTheDocument()
+    })
+
+    // O8: Suspended card renders when run.resumed_at is set
+    it('Suspended card renders when run.resumed_at is set', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: {
+          ...run,
+          kind: 'team',
+          status: 'completed',
+          completed: '2026-07-11T10:05:00Z',
+          resumed_at: '2026-07-12T10:05:00.000Z',
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.getByText(/Suspended/i)).toBeInTheDocument()
+      expect(screen.getByText(/Resumed/i)).toBeInTheDocument()
+    })
+
+    // O9: Suspended card absent when run.resumed_at is not set
+    it('Suspended card absent when run.resumed_at is not set', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'completed', completed: '2026-07-11T10:05:00Z' },
+        isLoading: false,
+      })
+      await renderPage()
+      // "Suspended" label should not appear in the Overview tab
+      const tabPanel = document.querySelector('[role="tabpanel"]')
+      // The lifecycle badge says "completed", not "Suspended" as a card label
+      // We specifically look for a card label div with text "Suspended"
+      const cards = Array.from(tabPanel?.querySelectorAll('div') ?? [])
+      const suspendedCard = cards.find(
+        (el) =>
+          el.classList.contains('text-xs') &&
+          el.textContent === 'Suspended'
+      )
+      expect(suspendedCard).toBeUndefined()
+    })
+
+    // O10: Suspended card absent for chain run even if resumed_at is somehow set
+    it('Suspended card absent for chain run even if resumed_at is somehow set', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: {
+          ...run,
+          kind: 'chain',
+          status: 'completed',
+          steps: [],
+          completed: '2026-07-11T10:05:00Z',
+          resumed_at: '2026-07-12T10:05:00.000Z',
+        },
+        isLoading: false,
+      })
+      await renderPage()
+      const tabPanel = document.querySelector('[role="tabpanel"]')
+      const cards = Array.from(tabPanel?.querySelectorAll('div') ?? [])
+      const suspendedCard = cards.find(
+        (el) =>
+          el.classList.contains('text-xs') &&
+          el.textContent === 'Suspended'
+      )
+      expect(suspendedCard).toBeUndefined()
+    })
+  })
+
   it('Coms tab renders ComsPlayer when session has non-empty coms events', async () => {
     hooks.useRunSession.mockReturnValue({
       data: {

@@ -22,13 +22,16 @@ import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import { formatTokens } from '@/lib/utils'
+import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
+import { computeETA } from '@/lib/utils/etaCalc'
+import { LiveDurationDisplay } from '@/components/ui/LiveDurationDisplay'
 import { ComsPlayer } from '@/components/runs/ComsPlayer'
 import { ComsTimeline } from '@/components/runs/ComsTimeline'
 import { MessageModal } from '@/components/runs/MessageModal'
 import { TaskProgress } from '@/components/runs/TaskProgress'
 import { ChainSteps } from '@/components/runs/ChainSteps'
 import type { RunDetail, TeamRunDetail, SessionData, ComsEvent } from '@/lib/types/run'
-import type { CharterStats } from '@/lib/types/task'
+import type { TaskLedger, CharterStats } from '@/lib/types/task'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
@@ -36,27 +39,59 @@ interface PageProps {
   params: Promise<{ charter: string; run_id: string }>
 }
 
-function OverviewTab({ run }: { run: RunDetail }) {
+interface OverviewTabProps {
+  run: RunDetail
+  tasksState: ResourceState<TaskLedger>
+  stepStatsState: ResourceState<CharterStats>
+}
+
+function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
+  const isRunning = run.status === 'starting' || run.status === 'running'
+
+  // Step progress computation
+  const subtasks = tasksState.data?.subtasks ?? []
+  const chains = buildRetryChains(subtasks)
+  const totalChains = chains.length
+  const doneChains = chains.filter(c => logicalStatus(c) === 'done').length
+  const showStepProgress = run.kind === 'team' && totalChains > 0
+
+  // ETA computation (only for running runs with full data)
+  let etaRemainingMs: number | null | undefined = undefined
+  if (isRunning && tasksState.data && stepStatsState.data) {
+    const result = computeETA({
+      subtasks: tasksState.data.subtasks,
+      stepStats: stepStatsState.data.stepStats,
+      assigneeStats: stepStatsState.data.assigneeStats,
+      runMedianMs: stepStatsState.data.runMedianMs,
+      runStarted: run.started,
+    })
+    etaRemainingMs = result.hasData ? result.remainingMs : null
+  }
+
   return (
     <div className="mt-4 space-y-4">
       {/* Metadata grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: 'Lifecycle', value: <LifecycleBadge status={run.status} /> },
           { label: 'Result', value: <ResultBadge result={run.result} /> },
           {
             label: 'Started',
             value: <span className="text-sm">{format(new Date(run.started), 'PPp')}</span>,
           },
           {
-            label: 'Completed',
+            label: 'End',
             value: run.completed ? (
               <span className="text-sm">{format(new Date(run.completed), 'PPp')}</span>
             ) : (
               <span className="text-sm text-[oklch(0.40_0.010_250)]">In progress</span>
             ),
           },
-          { label: 'Duration', value: <DurationDisplay durationMs={run.durationMs} /> },
+          {
+            label: 'Duration',
+            value: isRunning
+              ? <LiveDurationDisplay startedAt={run.started} remainingMs={etaRemainingMs} />
+              : <DurationDisplay durationMs={run.durationMs} />,
+          },
           {
             label: 'Cost',
             value: (
@@ -76,6 +111,22 @@ function OverviewTab({ run }: { run: RunDetail }) {
             ),
           },
           { label: 'Kind', value: <span className="text-sm font-mono">{run.kind}</span> },
+          ...(showStepProgress ? [{
+            label: 'Progress',
+            value: (
+              <div className="space-y-1">
+                <span className="text-sm tabular-nums">{doneChains} / {totalChains} done</span>
+                {isRunning && (
+                  <div className="h-1.5 w-full rounded-full bg-[oklch(0.20_0.010_250)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[oklch(0.65_0.20_250)] transition-all"
+                      style={{ width: `${Math.round((doneChains / totalChains) * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            ),
+          }] : []),
         ].map(({ label, value }) => (
           <div
             key={label}
@@ -86,6 +137,14 @@ function OverviewTab({ run }: { run: RunDetail }) {
           </div>
         ))}
       </div>
+
+      {/* Suspended card */}
+      {run.kind === 'team' && (run as TeamRunDetail).resumed_at && !isNaN(Date.parse((run as TeamRunDetail).resumed_at!)) && (
+        <div className="rounded-[var(--radius-md)] border border-[oklch(0.35_0.05_60)] bg-[oklch(0.13_0.015_250)] p-3">
+          <div className="text-xs text-[oklch(0.58_0.010_250)] mb-1">Suspended</div>
+          <span className="text-sm">Resumed {format(new Date((run as TeamRunDetail).resumed_at!), 'PPp')}</span>
+        </div>
+      )}
 
       {run.worktrees &&
         run.worktrees.length > 0 &&
@@ -258,7 +317,6 @@ interface ResourceState<T> {
   error?: unknown
 }
 
-import type { TaskLedger } from '@/lib/types/task'
 interface ComsTabProps {
   sessionState: ResourceState<SessionData>
   tasksState: ResourceState<TaskLedger>
@@ -584,7 +642,7 @@ function RunDetailPageInner({ params }: PageProps) {
               Failed to load run. Try again.
             </div>
           ) : run ? (
-            <OverviewTab run={run} />
+            <OverviewTab run={run} tasksState={tasksState} stepStatsState={stepStatsState} />
           ) : (
             <div className="mt-4 text-sm">Run not found.</div>
           )}

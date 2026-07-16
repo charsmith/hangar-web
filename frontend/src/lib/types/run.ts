@@ -132,6 +132,9 @@ export interface TeamRunManifest extends RunManifestBase {
   team_state?: TeamState
   members?: RunMember[]
   usage?: RunUsage | null
+  /** ISO 8601 timestamp of when a suspended team was resumed. Present only when the run was
+   *  suspended at least once. */
+  resumed_at?: string
 }
 export interface ChainRunManifest extends RunManifestBase {
   kind: 'chain'

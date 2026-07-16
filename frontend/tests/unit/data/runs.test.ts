@@ -523,6 +523,71 @@ describe('listRunsPage taskProgress enrichment', () => {
     expect(getRunSessionMd('fixture-charter', 'legacy-team', 'blackboard')).toBe('legacy board')
   })
 
+  // ─── resumed_at forwarding (D1–D3) ────────────────────────────────────────
+
+  // D1: getRun forwards resumed_at from team manifest
+  it('getRun forwards resumed_at from team manifest', async () => {
+    writeManifest(root, 'states', 'resumed', {
+      charter: 'states',
+      kind: 'team',
+      run_id: 'resumed',
+      task: 'resumed run',
+      workDir: '/tmp',
+      started: '2026-07-11T10:00:00Z',
+      completed: '2026-07-11T10:10:00Z',
+      outcome: 'success',
+      team_state: 'completed',
+      members: [],
+      resumed_at: '2026-07-12T10:05:00.000Z',
+    })
+    const { getRun } = await data()
+    const run = getRun('states', 'resumed') as Record<string, unknown>
+    expect(run).not.toBeNull()
+    expect(run.resumed_at).toBe('2026-07-12T10:05:00.000Z')
+  })
+
+  // D2: getRun result has no resumed_at when field absent
+  it('getRun result has no resumed_at when field absent', async () => {
+    writeManifest(root, 'states', 'no-resumed', {
+      charter: 'states',
+      kind: 'team',
+      run_id: 'no-resumed',
+      task: 'normal run',
+      workDir: '/tmp',
+      started: '2026-07-11T10:00:00Z',
+      completed: '2026-07-11T10:10:00Z',
+      outcome: 'success',
+      team_state: 'completed',
+      members: [],
+    })
+    const { getRun } = await data()
+    const run = getRun('states', 'no-resumed') as Record<string, unknown>
+    expect(run).not.toBeNull()
+    expect(run.resumed_at).toBeUndefined()
+  })
+
+  // D3: getRun strips non-string resumed_at
+  it('getRun strips non-string resumed_at', async () => {
+    writeManifest(root, 'states', 'bad-resumed', {
+      charter: 'states',
+      kind: 'team',
+      run_id: 'bad-resumed',
+      task: 'bad resumed_at',
+      workDir: '/tmp',
+      started: '2026-07-11T10:00:00Z',
+      completed: '2026-07-11T10:10:00Z',
+      outcome: 'success',
+      team_state: 'completed',
+      members: [],
+      resumed_at: 42,
+    })
+    const { getRun } = await data()
+    const run = getRun('states', 'bad-resumed') as Record<string, unknown>
+    expect(run).not.toBeNull()
+    // Non-string resumed_at must be stripped — returned as undefined
+    expect(run.resumed_at).toBeUndefined()
+  })
+
   it('accepts merge_failed outcome and resolves to partial status and result', async () => {
     writeManifest(root, 'states', 'merge-failed', {
       charter: 'states',

@@ -124,6 +124,28 @@ describe('ComsTimeline', () => {
     expect(document.querySelectorAll('[data-kind="suspend-band"]')).toHaveLength(0)
   })
 
+  // C1: suspend band renders rotated text label with duration
+  it('suspend band renders rotated text label with duration', () => {
+    const T = BASE_MS
+    const events: ComsEvent[] = [
+      makeEvent(0),
+      makeEvent(1_000, { event: 'suspend' as ComsEvent['event'], from: 'coordinator' }),
+      makeEvent(61_000, { event: 'resume' as ComsEvent['event'], from: 'coordinator' }),
+      makeEvent(62_000),
+    ]
+    render(<ComsTimeline events={events} onEventClick={vi.fn()} />)
+    // The suspend band should contain a <text> element with "suspended" and a duration like "1m"
+    const svgTexts = Array.from(document.querySelectorAll('text'))
+    const suspendText = svgTexts.find((el) => /suspended/i.test(el.textContent ?? ''))
+    expect(suspendText).not.toBeNull()
+    // The text content should also contain a duration indicator
+    const allText = Array.from(document.querySelectorAll('text'))
+      .map((el) => el.textContent ?? '')
+      .join(' ')
+    // duration could be "1m", "60s", or similar
+    expect(allText).toMatch(/\d+[ms]|\d+m/)
+  })
+
   it('renders suspend band rect when suspend+resume events present', () => {
     const events: ComsEvent[] = [
       makeEvent(0),

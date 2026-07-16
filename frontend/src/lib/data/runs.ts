@@ -119,6 +119,9 @@ function parseManifest(value: unknown): RunManifest | null {
   const manifest = { ...value, kind: 'team', completed, outcome } as Record<string, unknown>
   if (teamState) manifest.team_state = teamState
   else delete manifest.team_state
+  if (manifest.resumed_at !== undefined && typeof manifest.resumed_at !== 'string') {
+    delete manifest.resumed_at
+  }
   return manifest as unknown as RunManifest
 }
 
