@@ -152,7 +152,7 @@ describe('RunProgressBar — within-step interpolation', () => {
 
   it('setInterval tick: after 1000ms aria-valuenow increases when elapsedMs > 0 and stepStats has medianMs', () => {
     vi.mocked(useCharterStepStats).mockReturnValue({
-      data: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } },
+      data: { stepStats: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } }, runMedianMs: null },
     } as ReturnType<typeof useCharterStepStats>)
     const startedAt = new Date(Date.now()).toISOString() // started at fake-timer "now"
     render(
@@ -179,7 +179,7 @@ describe('RunProgressBar — within-step interpolation', () => {
 
   it('falls back to static pct when useCharterStepStats returns empty stepStats {}', () => {
     vi.mocked(useCharterStepStats).mockReturnValue({
-      data: {},
+      data: { stepStats: {}, runMedianMs: null },
     } as ReturnType<typeof useCharterStepStats>)
     const startedAt = new Date(Date.now()).toISOString()
     render(
@@ -197,7 +197,7 @@ describe('RunProgressBar — within-step interpolation', () => {
 
   it('falls back to static pct when runningStep.startedAt is an invalid date string (isNaN guard)', () => {
     vi.mocked(useCharterStepStats).mockReturnValue({
-      data: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } },
+      data: { stepStats: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } }, runMedianMs: null },
     } as ReturnType<typeof useCharterStepStats>)
     render(
       <RunProgressBar
@@ -217,7 +217,7 @@ describe('RunProgressBar — within-step interpolation', () => {
 
   it('aria-valuenow does not exceed Math.round(basePercent + 0.99 * stepWidth) even when elapsed >> predicted', () => {
     vi.mocked(useCharterStepStats).mockReturnValue({
-      data: { plan: { samples: [], medianMs: 1_000, p75Ms: 1_500, slowThresholdMs: 2_000 } },
+      data: { stepStats: { plan: { samples: [], medianMs: 1_000, p75Ms: 1_500, slowThresholdMs: 2_000 } }, runMedianMs: null },
     } as ReturnType<typeof useCharterStepStats>)
     const startedAt = new Date(Date.now() - 999_999).toISOString() // way past predicted
     render(
@@ -245,7 +245,7 @@ describe('RunProgressBar — within-step interpolation', () => {
 
   it('clearInterval is called on unmount — no timer leak (setInterval spy / fake timers)', () => {
     vi.mocked(useCharterStepStats).mockReturnValue({
-      data: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } },
+      data: { stepStats: { plan: { samples: [], medianMs: 60_000, p75Ms: 75_000, slowThresholdMs: 90_000 } }, runMedianMs: null },
     } as ReturnType<typeof useCharterStepStats>)
     const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
     const startedAt = new Date(Date.now()).toISOString()

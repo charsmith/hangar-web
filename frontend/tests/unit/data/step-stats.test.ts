@@ -42,7 +42,7 @@ async function data() {
 describe('getCharterStepStats', () => {
   it('returns {} when charter dir absent', async () => {
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('no-such-charter')).toEqual({})
+    expect(getCharterStepStats('no-such-charter').stepStats).toEqual({})
   })
 
   it('returns {} when no runs have task-ledger.json', async () => {
@@ -54,7 +54,7 @@ describe('getCharterStepStats', () => {
       started: new Date().toISOString(),
     })
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('my-charter')).toEqual({})
+    expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
   it('returns {} when all subtasks lack timing or are not done', async () => {
@@ -63,7 +63,7 @@ describe('getCharterStepStats', () => {
       subtasks: [{ id: 's1', step: 'plan', assignee: 'a', status: 'running' }],
     })
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('my-charter')).toEqual({})
+    expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
   it('computes correct medianMs for single done subtask', async () => {
@@ -78,9 +78,7 @@ describe('getCharterStepStats', () => {
       }],
     })
     const { getCharterStepStats } = await data()
-    const stats = getCharterStepStats('my-charter') as Record<string, {
-      samples: unknown[]; medianMs: number; p75Ms: number; slowThresholdMs: number
-    }>
+    const { stepStats: stats } = getCharterStepStats('my-charter')
     expect(stats['plan']).toBeDefined()
     expect(stats['plan'].medianMs).toBe(10_000)
     expect(stats['plan'].p75Ms).toBe(10_000)
@@ -102,7 +100,7 @@ describe('getCharterStepStats', () => {
       })
     }
     const { getCharterStepStats } = await data()
-    const stats = getCharterStepStats('my-charter') as Record<string, { medianMs: number; samples: unknown[] }>
+    const { stepStats: stats } = getCharterStepStats('my-charter')
     expect(stats['plan'].medianMs).toBe(6_000)
     expect(stats['plan'].samples).toHaveLength(3)
   })
@@ -127,7 +125,7 @@ describe('getCharterStepStats', () => {
       })
     }
     const { getCharterStepStats } = await data()
-    const stats = getCharterStepStats('my-charter') as Record<string, { p75Ms: number }>
+    const { stepStats: stats } = getCharterStepStats('my-charter')
     expect(stats['plan'].p75Ms).toBe(3_250)
   })
 
@@ -147,7 +145,7 @@ describe('getCharterStepStats', () => {
       ],
     })
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('my-charter')).toEqual({})
+    expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
   it('skips subtasks missing started_at', async () => {
@@ -161,7 +159,7 @@ describe('getCharterStepStats', () => {
       }],
     })
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('my-charter')).toEqual({})
+    expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
   it('skips subtasks missing completed_at', async () => {
@@ -175,7 +173,7 @@ describe('getCharterStepStats', () => {
       }],
     })
     const { getCharterStepStats } = await data()
-    expect(getCharterStepStats('my-charter')).toEqual({})
+    expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
   it('accumulates two distinct steps independently', async () => {
@@ -196,7 +194,7 @@ describe('getCharterStepStats', () => {
       ],
     })
     const { getCharterStepStats } = await data()
-    const stats = getCharterStepStats('my-charter') as Record<string, { medianMs: number }>
+    const { stepStats: stats } = getCharterStepStats('my-charter')
     expect(stats['plan'].medianMs).toBe(5_000)
     expect(stats['implement'].medianMs).toBe(10_000)
   })
@@ -217,7 +215,7 @@ describe('getCharterStepStats', () => {
       }],
     })
     const { getCharterStepStats } = await data()
-    const stats = getCharterStepStats('my-charter') as Record<string, { samples: unknown[] }>
+    const { stepStats: stats } = getCharterStepStats('my-charter')
     expect(stats['plan']).toBeDefined()
     expect(stats['plan'].samples).toHaveLength(1)
   })

@@ -11,6 +11,8 @@ export interface TaskProgressProps {
   stepStats: StepStats
   /** ISO string of run start — used as base for live elapsed display */
   runStarted: string
+  /** Median total run duration for this charter — used as fallback ETA before any steps complete */
+  runMedianMs?: number | null
 }
 
 function computeElapsed(startedAt: string): string {
@@ -57,14 +59,14 @@ function formatDuration(ms: number): string {
   return `${s}s`
 }
 
-export function TaskProgress({ tasks, stepStats }: TaskProgressProps) {
+export function TaskProgress({ tasks, stepStats, runStarted, runMedianMs }: TaskProgressProps) {
   const subtasks = tasks
   const chains = buildRetryChains(subtasks)
   const totalLogical = chains.length
   const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
   const staticPct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
-  const eta = computeETA({ subtasks, stepStats })
+  const eta = computeETA({ subtasks, stepStats, runMedianMs, runStarted })
 
   // Derive the currently-running subtask from chains
   const runningChain = chains.find((c) => logicalStatus(c) === 'running')

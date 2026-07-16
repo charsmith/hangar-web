@@ -28,7 +28,7 @@ import { MessageModal } from '@/components/runs/MessageModal'
 import { TaskProgress } from '@/components/runs/TaskProgress'
 import { ChainSteps } from '@/components/runs/ChainSteps'
 import type { RunDetail, TeamRunDetail, SessionData, ComsEvent } from '@/lib/types/run'
-import type { StepStats } from '@/lib/types/task'
+import type { CharterStats } from '@/lib/types/task'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
@@ -262,7 +262,7 @@ import type { TaskLedger } from '@/lib/types/task'
 interface ComsTabProps {
   sessionState: ResourceState<SessionData>
   tasksState: ResourceState<TaskLedger>
-  stepStatsState: ResourceState<StepStats>
+  stepStatsState: ResourceState<CharterStats>
 }
 function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
   const [viewMode, setViewMode] = useState<'log' | 'timeline'>('log')
@@ -320,7 +320,7 @@ function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
           events={session.coms}
           onEventClick={setSelectedEvent}
           highlightedMsgId={highlightedMsgId}
-          stepStats={stepStatsState.data}
+          stepStats={stepStatsState.data?.stepStats}
           tasks={tasksState.data?.subtasks}
         />
       )}
@@ -631,13 +631,21 @@ function RunDetailPageInner({ params }: PageProps) {
           {tasksState.isLoading || stepStatsState.isLoading ? (
             <SkeletonCard className="mt-4" />
           ) : tasksState.data && stepStatsState.data ? (
-            <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
-              <TaskProgress
-                tasks={tasksState.data?.subtasks ?? []}
-                stepStats={stepStatsState.data}
-                runStarted={run?.started ?? ''}
-              />
-            </div>
+            tasksState.data.subtasks.length > 0 ? (
+              <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
+                <TaskProgress
+                  tasks={tasksState.data.subtasks}
+                  stepStats={stepStatsState.data.stepStats}
+                  runStarted={run?.started ?? ''}
+                  runMedianMs={stepStatsState.data.runMedianMs}
+                />
+              </div>
+            ) : (
+              <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">
+                Task ledger exists but no tasks were recorded — the coordinator may not have
+                dispatched any subtasks yet.
+              </div>
+            )
           ) : (
             <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">
               Task ledger unavailable.

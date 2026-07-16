@@ -604,13 +604,19 @@ function markStaleRunningSteps(ledger: TaskLedger): TaskLedger {
   return { ...ledger, subtasks }
 }
 
-export function getCharterStepStats(charter: string): StepStats {
+function median(sorted: number[]): number {
+  if (sorted.length === 0) return 0
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+}
+
+export function getCharterStepStats(charter: string): import('../types/task').CharterStats {
   const charterDir = path.join(getTeamsDir(), charter)
   let runNames: string[] = []
   try {
     runNames = fs.readdirSync(charterDir)
   } catch {
-    return {}
+    return { stepStats: {}, runMedianMs: null }
   }
   const accumulator = new Map<string, StepTimingSample[]>()
   for (const runName of runNames) {
@@ -626,13 +632,27 @@ export function getCharterStepStats(charter: string): StepStats {
       }
     }
   }
-  const result: StepStats = {}
+  const stepStats: StepStats = {}
   for (const [step, samples] of accumulator) {
     const sorted = [...samples].sort((a, b) => a.durationMs - b.durationMs)
     const durations = sorted.map((s) => s.durationMs)
     const medianMs = percentile(durations, 50)
     const p75Ms = percentile(durations, 75)
-    result[step] = { samples, medianMs, p75Ms, slowThresholdMs: medianMs * 2 }
+    stepStats[step] = { samples, medianMs, p75Ms, slowThresholdMs: medianMs * 2 }
   }
-  return result
+
+  // Compute median total run duration from completed runs
+  const runDurations: number[] = []
+  for (const runName of runNames) {
+    const runDir = path.join(charterDir, runName)
+    const manifest = readRunManifest(runDir)
+    if (manifest?.completed && manifest.started) {
+      const ms = Date.parse(manifest.completed) - Date.parse(manifest.started)
+      if (ms > 0) runDurations.push(ms)
+    }
+  }
+  runDurations.sort((a, b) => a - b)
+  const runMedianMs = runDurations.length >= 2 ? median(runDurations) : null
+
+  return { stepStats, runMedianMs }
 }

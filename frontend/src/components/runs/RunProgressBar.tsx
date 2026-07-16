@@ -27,9 +27,10 @@ export function RunProgressBar({
   runningStep,
 }: RunProgressBarProps): React.ReactElement | null {
   // Internal step stats: only fetch when running and charter is provided
-  const { data: internalStepStats } = useCharterStepStats(
+  const { data: internalCharterStats } = useCharterStepStats(
     isRunning && charter ? charter : ''
   )
+  const internalStepStats = internalCharterStats?.stepStats
 
   // Use primitive values as deps to avoid object-reference churn
   const runningStepName = runningStep?.step
@@ -45,7 +46,7 @@ export function RunProgressBar({
 
   const predictedMs =
     runningStepName && startedAtMs !== null && internalStepStats
-      ? getPredictedMs(runningStepName, internalStepStats)
+      ? getPredictedMs(runningStepName, internalStepStats ?? {})
       : null
 
   // State: only stores elapsed ms — updated exclusively inside the interval callback
@@ -75,9 +76,9 @@ export function RunProgressBar({
   // Determine effective ETA: external prop takes precedence; fall back to internal computation
   const effectiveEta: { remainingMs: number } | undefined =
     eta ??
-    (internalStepStats && isRunning
+    (internalCharterStats && isRunning
       ? (() => {
-          const ms = estimateRemainingMs(done, total, internalStepStats)
+          const ms = estimateRemainingMs(done, total, internalStepStats ?? {})
           return ms != null ? { remainingMs: ms } : undefined
         })()
       : undefined)

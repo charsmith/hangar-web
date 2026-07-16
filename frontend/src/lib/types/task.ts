@@ -30,3 +30,9 @@ export interface StepStatEntry {
 }
 
 export type StepStats = Record<string, StepStatEntry>
+
+export interface CharterStats {
+  stepStats: StepStats
+  /** Median total run duration in ms across completed runs for this charter. null when fewer than 2 completed runs. */
+  runMedianMs: number | null
+}

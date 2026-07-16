@@ -8,7 +8,7 @@ import type {
   RunSummary,
   SessionData,
 } from './types/run'
-import type { TaskLedger, StepStats } from './types/task'
+import type { TaskLedger, StepStats, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
@@ -165,9 +165,9 @@ export function useRunTasks(
 }
 export function useCharterStepStats(
   charter: string,
-  config?: SWRConfiguration<StepStats>
+  config?: SWRConfiguration<CharterStats>
 ) {
-  return useSWR<StepStats>(
+  return useSWR<CharterStats>(
     charter ? `${BASE}/charters/${charter}/step-stats` : null,
     fetcher,
     config

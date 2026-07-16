@@ -3,6 +3,10 @@ import type { TaskSubtask, StepStats } from '@/lib/types/task'
 export interface ETAInput {
   subtasks: TaskSubtask[]
   stepStats: StepStats
+  /** Median total run duration for this charter — used as fallback before any steps complete. */
+  runMedianMs?: number | null
+  /** ISO string of when the run started — used with runMedianMs to estimate remaining time. */
+  runStarted?: string
 }
 
 export interface ETAResult {
@@ -28,6 +32,12 @@ export function computeETA(input: ETAInput): ETAResult {
   )
 
   if (timedCompleted.length === 0) {
+    // Fall back to overall charter run median when no step-level data is available yet
+    if (input.runMedianMs && input.runStarted) {
+      const elapsedMs = Date.now() - Date.parse(input.runStarted)
+      const remainingMs = Math.max(0, input.runMedianMs - elapsedMs)
+      return { medianTotalMs: input.runMedianMs, paceMultiplier: 1, remainingMs, hasData: true }
+    }
     return { medianTotalMs: 0, paceMultiplier: 1, remainingMs: 0, hasData: false }
   }
 
