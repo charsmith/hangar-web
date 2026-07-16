@@ -154,7 +154,13 @@ export function resolveDisplayStatus(
   runDir: string,
   nowMs = Date.now()
 ): DisplayStatus {
-  if (manifest.kind === 'team' && manifest.team_state) return manifest.team_state
+  if (manifest.kind === 'team' && manifest.team_state) {
+    if (manifest.team_state === 'running' || manifest.team_state === 'starting') {
+      const activity = latestActivity(runDir)
+      if (activity > 0 && nowMs - activity > ACTIVE_THRESHOLD_MS) return 'failed'
+    }
+    return manifest.team_state
+  }
   if (manifest.outcome === 'success' || manifest.outcome === 'completed') return 'completed'
   if (manifest.outcome === 'error' || manifest.outcome === 'delivery_failed') return 'failed'
   if (manifest.outcome === 'merge_failed') return 'partial'
