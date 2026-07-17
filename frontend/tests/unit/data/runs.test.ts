@@ -725,6 +725,28 @@ describe('listRunsPage taskProgress enrichment', () => {
       const { getCharterLastRun } = await data()
       expect(getCharterLastRun('activity-charter')).toBe('2026-07-20T00:00:00.000Z')
     })
+
+    it('lastActivityAt falls back to manifest.started when no session files exist (latestActivity returns 0)', async () => {
+      writeManifest(root, 'states', 'empty-session-run', {
+        charter: 'states',
+        kind: 'team',
+        run_id: 'empty-session-run',
+        task: 'x',
+        started: '2026-07-10T12:00:00.000Z',
+        team_state: 'running',
+        members: [],
+      }, false) // root-level manifest.json, NOT in session/
+      // Create empty session dir — no files inside, so latestActivity() returns 0
+      fs.mkdirSync(path.join(root, 'states', 'empty-session-run', 'session'), { recursive: true })
+
+      const { getRun } = await data()
+      const run = getRun('states', 'empty-session-run') as Record<string, unknown>
+      expect(run).not.toBeNull()
+      // Must NOT be the epoch date "1970-01-01T00:00:00.000Z"
+      expect(run.lastActivityAt).not.toBe('1970-01-01T00:00:00.000Z')
+      // Must fall back to manifest.started
+      expect(run.lastActivityAt).toBe('2026-07-10T12:00:00.000Z')
+    })
   })
 
   it('accepts merge_failed outcome and resolves to partial status and result', async () => {

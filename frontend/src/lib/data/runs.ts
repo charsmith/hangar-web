@@ -234,7 +234,8 @@ function normalizedCost(manifest: RunManifest): number | null {
 function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
-  const lastActivityAt = new Date(latestActivity(runDir)).toISOString()
+  const activityMs = latestActivity(runDir)
+  const lastActivityAt = activityMs > 0 ? new Date(activityMs).toISOString() : manifest.started
 
   // Compute taskProgress via getRunTaskLedger — handles V1, unversioned heuristics,
   // bare arrays, and stale-running normalisation consistently with the Tasks tab.

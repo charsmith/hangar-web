@@ -7,14 +7,17 @@ interface LiveRelativeTimeProps {
   className?: string
 }
 
+function safeFormatDistance(ts: string): string {
+  const d = new Date(ts)
+  return isNaN(d.getTime()) ? ts : formatDistanceToNow(d, { addSuffix: true })
+}
+
 export function LiveRelativeTime({ ts, className }: LiveRelativeTimeProps): ReactElement {
-  const [label, setLabel] = useState<string>(() =>
-    formatDistanceToNow(new Date(ts), { addSuffix: true })
-  )
+  const [label, setLabel] = useState<string>(() => safeFormatDistance(ts))
 
   useEffect(() => {
     const id = setInterval(() => {
-      setLabel(formatDistanceToNow(new Date(ts), { addSuffix: true }))
+      setLabel(safeFormatDistance(ts))
     }, 30_000)
     return () => clearInterval(id)
   }, [ts])

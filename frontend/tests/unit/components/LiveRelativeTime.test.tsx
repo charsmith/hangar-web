@@ -31,4 +31,20 @@ describe('LiveRelativeTime', () => {
     unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('renders without throwing and returns the raw string for an invalid (NaN) timestamp', () => {
+    const { container } = render(<LiveRelativeTime ts="not-a-date" />)
+    expect(container.textContent).toBe('not-a-date')
+  })
+
+  it('interval callback does not throw for an invalid timestamp', () => {
+    vi.useFakeTimers()
+    const { container } = render(<LiveRelativeTime ts="definitely-invalid" />)
+    expect(() => {
+      act(() => {
+        vi.advanceTimersByTime(30_001)
+      })
+    }).not.toThrow()
+    expect(container.textContent).toBe('definitely-invalid')
+  })
 })
