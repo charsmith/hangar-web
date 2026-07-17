@@ -162,7 +162,7 @@ export default function CharterDetailPage({ params }: PageProps) {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[oklch(0.25_0.010_250)]">
-                  {['Run ID', 'Task', 'Outcome', 'Cost', 'Duration', 'Started'].map((h) => (
+                  {['Run ID', 'Task', 'Outcome', 'Cost', 'Duration', 'Active'].map((h) => (
                     <th
                       key={h}
                       className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider"
@@ -211,7 +211,10 @@ export default function CharterDetailPage({ params }: PageProps) {
                       <DurationDisplay durationMs={run.durationMs} />
                     </td>
                     <td className="px-4 py-3 text-xs text-[oklch(0.58_0.010_250)]">
-                      {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                      <>{formatDistanceToNow(new Date(run.lastActivityAt), { addSuffix: true })}
+                      <div className="text-[oklch(0.35_0.010_250)] text-[10px] mt-0.5">
+                        started {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
+                      </div></>
                     </td>
                   </tr>
                 ))}

@@ -49,6 +49,7 @@ const run = {
   task: 'task',
   workDir: '/tmp',
   started: '2026-07-11T00:00:00Z',
+  lastActivityAt: '2026-07-11T00:00:00Z',
   completed: null,
   outcome: null,
   team_state: 'running',

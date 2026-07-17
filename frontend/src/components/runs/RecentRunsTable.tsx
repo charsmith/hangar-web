@@ -42,7 +42,7 @@ export function RecentRunsTable() {
               Duration
             </th>
             <th className="text-right px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider">
-              Started
+              Active
             </th>
           </tr>
         </thead>
@@ -104,7 +104,10 @@ export function RecentRunsTable() {
                     <DurationDisplay durationMs={run.durationMs} />
                   </td>
                   <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
-                    <LiveRelativeTime ts={run.started} />
+                    <LiveRelativeTime ts={run.lastActivityAt} />
+                    <div className="text-[oklch(0.35_0.010_250)] text-[10px] mt-0.5">
+                      started <LiveRelativeTime ts={run.started} />
+                    </div>
                   </td>
                 </tr>
               ))}

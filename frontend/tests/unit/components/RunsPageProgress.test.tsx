@@ -68,6 +68,7 @@ function makeRun(overrides: Record<string, unknown> = {}) {
     kind: 'team',
     task: 'Do a thing',
     started: '2026-01-01T00:00:00Z',
+    lastActivityAt: '2026-01-01T00:00:00Z',
     completed: null,
     outcome: null,
     status: 'running',

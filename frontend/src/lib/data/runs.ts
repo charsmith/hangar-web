@@ -234,6 +234,7 @@ function normalizedCost(manifest: RunManifest): number | null {
 function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
+  const lastActivityAt = new Date(latestActivity(runDir)).toISOString()
 
   // Compute taskProgress via getRunTaskLedger — handles V1, unversioned heuristics,
   // bare arrays, and stale-running normalisation consistently with the Tasks tab.
@@ -250,6 +251,7 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     run_id: manifest.run_id,
     task: manifest.task,
     started: manifest.started,
+    lastActivityAt,
     completed,
     outcome: manifest.outcome,
     ...(manifest.kind === 'team' && manifest.team_state ? { team_state: manifest.team_state } : {}),
@@ -287,7 +289,10 @@ export function collectAllRuns(): RunSummary[] {
       if (manifest) result.push(toSummary(manifest, runDir))
     }
   }
-  return result.sort((a, b) => Date.parse(b.started) - Date.parse(a.started))
+  return result.sort((a, b) => {
+    const diff = Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)
+    return diff !== 0 ? diff : Date.parse(b.started) - Date.parse(a.started)
+  })
 }
 export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<RunSummary> {
   const page = options.page ?? 1
@@ -408,7 +413,7 @@ export function getCharterRunCount(charterName: string): number {
   return getCharterRuns(charterName).length
 }
 export function getCharterLastRun(charterName: string): string | undefined {
-  return getCharterRuns(charterName)[0]?.started
+  return getCharterRuns(charterName)[0]?.lastActivityAt
 }
 
 export function getRunSession(charter: string, runId: string): SessionData | null {

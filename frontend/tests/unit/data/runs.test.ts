@@ -200,7 +200,10 @@ describe('run filesystem compatibility and domain semantics', () => {
     const { getStats, getCharterRunCount, getCharterLastRun } = await data()
     expect((getStats() as Record<string, unknown>).totalRuns).toBe(114)
     expect(getCharterRunCount('large')).toBe(105)
-    expect(getCharterLastRun('large')).toBe(new Date(Date.UTC(2026, 6, 11, 0, 104)).toISOString())
+    const run104Manifest = path.join(root, 'large', '104', 'session', 'manifest.json')
+    const laterTime = new Date(Date.now() + 86_400_000)  // 24h from now — always in the future
+    fs.utimesSync(run104Manifest, laterTime, laterTime)
+    expect(getCharterLastRun('large')).toBe(laterTime.toISOString())
   })
 
   it('supports filtering every normalized lifecycle status', async () => {
@@ -586,6 +589,142 @@ describe('listRunsPage taskProgress enrichment', () => {
     expect(run).not.toBeNull()
     // Non-string resumed_at must be stripped — returned as undefined
     expect(run.resumed_at).toBeUndefined()
+  })
+
+  // ─── lastActivityAt tests (Task B) ────────────────────────────────────────
+
+  describe('lastActivityAt derivation and sort order', () => {
+    it('lastActivityAt is set from the session manifest.json mtime', async () => {
+      writeManifest(root, 'states', 'mtime-run', {
+        charter: 'states',
+        kind: 'team',
+        run_id: 'mtime-run',
+        task: 'x',
+        started: '2026-07-10T00:00:00Z',
+        team_state: 'completed',
+        members: [],
+      })
+      const manifestPath = path.join(root, 'states', 'mtime-run', 'session', 'manifest.json')
+      const specificTime = new Date('2025-01-01T12:00:00.000Z')
+      fs.utimesSync(manifestPath, specificTime, specificTime)
+      const { getRun } = await data()
+      const run = getRun('states', 'mtime-run') as Record<string, unknown>
+      expect(run.lastActivityAt).toBe('2025-01-01T12:00:00.000Z')
+    })
+
+    it('lastActivityAt reflects coms.jsonl mtime when it is newer than manifest.json', async () => {
+      writeManifest(root, 'states', 'coms-run', {
+        charter: 'states',
+        kind: 'team',
+        run_id: 'coms-run',
+        task: 'x',
+        started: '2026-07-10T00:00:00Z',
+        team_state: 'running',
+        members: [],
+      })
+      const sessionDir = path.join(root, 'states', 'coms-run', 'session')
+      const comsPath = path.join(sessionDir, 'coms.jsonl')
+      fs.writeFileSync(comsPath, '')
+      const comsTime = new Date('2027-06-15T08:00:00.000Z')
+      fs.utimesSync(comsPath, comsTime, comsTime)
+      const { getRun } = await data()
+      const run = getRun('states', 'coms-run') as Record<string, unknown>
+      expect(run.lastActivityAt).toBe('2027-06-15T08:00:00.000Z')
+    })
+
+    it('collectAllRuns sorts by lastActivityAt descending, not by started', async () => {
+      writeManifest(root, 'states', 'sort-run-a', {
+        charter: 'states',
+        kind: 'team',
+        run_id: 'sort-run-a',
+        task: 'x',
+        started: '2026-07-15T00:00:00Z',
+        team_state: 'completed',
+        members: [],
+      })
+      const manifestA = path.join(root, 'states', 'sort-run-a', 'session', 'manifest.json')
+      fs.utimesSync(manifestA, new Date('2026-07-01T00:00:00Z'), new Date('2026-07-01T00:00:00Z'))
+
+      writeManifest(root, 'states', 'sort-run-b', {
+        charter: 'states',
+        kind: 'team',
+        run_id: 'sort-run-b',
+        task: 'x',
+        started: '2026-07-01T00:00:00Z',
+        team_state: 'completed',
+        members: [],
+      })
+      const manifestB = path.join(root, 'states', 'sort-run-b', 'session', 'manifest.json')
+      fs.utimesSync(manifestB, new Date('2026-07-15T00:00:00Z'), new Date('2026-07-15T00:00:00Z'))
+
+      const { listRuns } = await data()
+      const runs = entries(listRuns({ page_size: 200 }))
+      const idxA = runs.findIndex((r) => r.run_id === 'sort-run-a')
+      const idxB = runs.findIndex((r) => r.run_id === 'sort-run-b')
+      expect(idxB).toBeLessThan(idxA)
+    })
+
+    it('collectAllRuns sort falls back to started order when mtimes equal started', async () => {
+      const starts = [
+        '2026-07-01T00:00:00Z',
+        '2026-07-02T00:00:00Z',
+        '2026-07-03T00:00:00Z',
+      ] as const
+      for (const started of starts) {
+        const runId = `stable-${started.slice(0, 10)}`
+        writeManifest(root, 'stable-charter', runId, {
+          charter: 'stable-charter',
+          kind: 'team',
+          run_id: runId,
+          task: 'x',
+          started,
+          team_state: 'completed',
+          members: [],
+        })
+        const mpath = path.join(root, 'stable-charter', runId, 'session', 'manifest.json')
+        const t = new Date(started)
+        fs.utimesSync(mpath, t, t)
+      }
+      const { listRuns } = await data()
+      const runs = entries(listRuns({ page_size: 200 }))
+      const filtered = runs
+        .filter((r) => String(r.run_id).startsWith('stable-'))
+        .map((r) => r.run_id as string)
+      expect(filtered).toEqual([
+        'stable-2026-07-03',
+        'stable-2026-07-02',
+        'stable-2026-07-01',
+      ])
+    })
+
+    it('getCharterLastRun returns lastActivityAt of most recently active run, not its started', async () => {
+      writeManifest(root, 'activity-charter', 'run-old', {
+        charter: 'activity-charter',
+        kind: 'team',
+        run_id: 'run-old',
+        task: 'x',
+        started: '2026-07-15T00:00:00Z',
+        team_state: 'completed',
+        members: [],
+      })
+      const manifestOld = path.join(root, 'activity-charter', 'run-old', 'session', 'manifest.json')
+      fs.utimesSync(manifestOld, new Date('2026-07-01T00:00:00Z'), new Date('2026-07-01T00:00:00Z'))
+
+      writeManifest(root, 'activity-charter', 'run-new', {
+        charter: 'activity-charter',
+        kind: 'team',
+        run_id: 'run-new',
+        task: 'x',
+        started: '2026-07-01T00:00:00Z',
+        team_state: 'completed',
+        members: [],
+      })
+      const manifestNew = path.join(root, 'activity-charter', 'run-new', 'session', 'manifest.json')
+      fs.utimesSync(manifestNew, new Date('2026-07-20T00:00:00Z'), new Date('2026-07-20T00:00:00Z'))
+
+      const { getCharterLastRun } = await data()
+      expect(getCharterLastRun('activity-charter')).toBe('2026-07-20T00:00:00.000Z')
+    })
   })
 
   it('accepts merge_failed outcome and resolves to partial status and result', async () => {

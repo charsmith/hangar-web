@@ -149,6 +149,9 @@ interface DerivedRunBase {
   run_id: string
   task: string
   started: string
+  /** ISO 8601 timestamp of the most recently modified session file (coms.jsonl,
+   *  blackboard.md, task-ledger.json, or manifest.json). Always >= started. */
+  lastActivityAt: string
   completed: string | null
   outcome: ProducerOutcome | null
   team_state?: TeamState

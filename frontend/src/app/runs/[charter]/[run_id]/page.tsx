@@ -645,7 +645,12 @@ function RunDetailPageInner({ params }: PageProps) {
           <h1 className="text-lg font-semibold text-[oklch(0.95_0.005_250)] font-mono">{run_id}</h1>
           {run && (
             <p className="text-sm text-[oklch(0.58_0.010_250)] mt-0.5">
-              <LiveRelativeTime ts={run.started} />
+              <LiveRelativeTime ts={run.lastActivityAt} />
+              {run.lastActivityAt !== run.started && (
+                <span className="ml-2 text-[oklch(0.40_0.010_250)] text-xs">
+                  (started <LiveRelativeTime ts={run.started} />)
+                </span>
+              )}
             </p>
           )}
         </div>
