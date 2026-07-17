@@ -1,0 +1,3 @@
+{"id":"msg-a","parentId":null,"type":"message","role":"user","content":[{"type":"text","text":"First message"}],"timestamp":1000}
+{"id":"msg-b","parentId":"nonexistent-x","type":"message","role":"user","content":[{"type":"text","text":"Second message"}],"timestamp":2000}
+{"id":"msg-c","parentId":"nonexistent-y","type":"message","role":"assistant","content":[{"type":"text","text":"Third message"}],"timestamp":3000}

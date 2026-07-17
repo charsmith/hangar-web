@@ -1,0 +1,4 @@
+{"id":"msg-001","parentId":null,"type":"message","role":"user","content":[{"type":"text","text":"Hello assistant"}],"timestamp":1000}
+{"id":"msg-002","parentId":"msg-001","type":"message","role":"assistant","content":[{"type":"text","text":"Hello! How can I help?"}],"model":"claude-opus-4-5","stopReason":"end_turn","timestamp":2000}
+{"id":"msg-003","parentId":"msg-002","type":"toolResult","toolCallId":"tc-001","toolName":"bash","content":[{"text":"command output"}],"isError":false,"timestamp":3000}
+{"id":"msg-004","parentId":"msg-003","type":"custom_message","customType":"agent_event","content":"Task completed","display":true,"details":{"from":"coordinator"},"timestamp":"2026-01-01T00:00:04.000Z"}

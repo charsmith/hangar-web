@@ -10,6 +10,7 @@ import type {
 } from './types/run'
 import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
+import type { AgentSession } from './types/session'
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
 export class ApiError extends Error {
@@ -171,5 +172,30 @@ export function useCharterStepStats(
     charter ? `${BASE}/charters/${charter}/step-stats` : null,
     fetcher,
     config
+  )
+}
+export function useRunAgents(
+  charter: string,
+  runId: string,
+  active = false,
+  config?: SWRConfiguration<{ agents: AgentSession[] }>
+) {
+  return useSWR<{ agents: AgentSession[] }>(
+    charter && runId ? `${BASE}/runs/${charter}/${runId}/agents` : null,
+    fetcher,
+    activeConfig(active, config)
+  )
+}
+export function useRunAgent(
+  charter: string,
+  runId: string,
+  cname: string | null,
+  active = false,
+  config?: SWRConfiguration<AgentSession>
+) {
+  return useSWR<AgentSession>(
+    charter && runId && cname ? `${BASE}/runs/${charter}/${runId}/agents/${cname}` : null,
+    fetcher,
+    activeConfig(active, config)
   )
 }

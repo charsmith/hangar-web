@@ -1,0 +1,3 @@
+{"id":"msg-x","parentId":null,"type":"message","role":"user","content":[{"type":"text","text":"First valid line"}],"timestamp":1000}
+{broken json this line is intentionally malformed
+{"id":"msg-z","parentId":"msg-x","type":"message","role":"assistant","content":[{"type":"text","text":"Third valid line"}],"timestamp":2000}

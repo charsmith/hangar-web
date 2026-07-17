@@ -12,6 +12,7 @@ services:
       - HANGAR_DIR=/data/hangar
       - PI_AGENTS_REPO_DIR=/data/pi_agents
       - TZ=${TZ:-America/New_York}
+      - PI_SESSIONS_DIR=/data/pi-sessions
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
@@ -33,6 +34,10 @@ services:
       - type: bind
         source: ${PI_AGENTS_REPO_HOST_DIR:-/Users/charsmith/code/hacking/pi_agents}
         target: /data/pi_agents
+      - type: bind
+        source: ${PI_SESSIONS_HOST_DIR:-${HOME}/.config/pi/sessions}
+        target: /data/pi-sessions
+        read_only: true
 
 volumes:
   frontend-node-modules:

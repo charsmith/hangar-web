@@ -15,7 +15,9 @@ import {
   useRunCharterYaml,
   useRunTasks,
   useCharterStepStats,
+  useRunAgents,
 } from '@/lib/api'
+import type { AgentSummary } from '@/lib/types/session'
 import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
@@ -30,6 +32,7 @@ import { ComsTimeline } from '@/components/runs/ComsTimeline'
 import { MessageModal } from '@/components/runs/MessageModal'
 import { TaskProgress } from '@/components/runs/TaskProgress'
 import { ChainSteps } from '@/components/runs/ChainSteps'
+import { AgentChatTabs } from '@/components/runs/AgentChatTabs'
 import type { RunDetail, TeamRunDetail, SessionData, ComsEvent } from '@/lib/types/run'
 import type { TaskLedger, CharterStats } from '@/lib/types/task'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -510,6 +513,36 @@ function CharterTab({ charter, runId }: { charter: string; runId: string }) {
   )
 }
 
+function ChatTabPanel({
+  charter,
+  runId,
+  isActive,
+}: {
+  charter: string
+  runId: string
+  isActive: boolean
+}): React.ReactElement {
+  const { data, isLoading } = useRunAgents(charter, runId, isActive)
+  const summaries: AgentSummary[] = (data?.agents ?? []).map((a) => ({
+    cname: a.cname,
+    agentName: a.agentName,
+    role: a.role,
+    model: a.model,
+    messageCount: a.messages.length,
+  }))
+  return (
+    <div className="mt-4">
+      <AgentChatTabs
+        agents={summaries}
+        isLoading={isLoading}
+        isActive={isActive}
+        charter={charter}
+        runId={runId}
+      />
+    </div>
+  )
+}
+
 const TAB_STYLES = `
   px-4 py-2 text-sm font-medium transition-colors
   data-[state=active]:text-[oklch(0.95_0.005_250)]
@@ -530,6 +563,7 @@ const VALID_TABS = [
   'info',
   'charter',
   'raw',
+  'chat',
 ] as const
 type Tab = (typeof VALID_TABS)[number]
 
@@ -570,6 +604,7 @@ function RunDetailPageInner({ params }: PageProps) {
     ...(sessionState.data?.hasInfo ? [{ value: 'info' as Tab, label: 'Info' }] : []),
     { value: 'charter', label: 'Charter' },
     { value: 'raw', label: 'Raw' },
+    ...(run?.kind === 'team' ? [{ value: 'chat' as Tab, label: 'Chat' }] : []),
   ]
 
   const safeActiveTab: Tab = visibleTabs.some((t) => t.value === activeTab) ? activeTab : 'overview'
@@ -722,6 +757,9 @@ function RunDetailPageInner({ params }: PageProps) {
         </Tabs.Content>
         <Tabs.Content value="raw">
           {run ? <RawTab run={run} /> : null}
+        </Tabs.Content>
+        <Tabs.Content value="chat">
+          <ChatTabPanel charter={charter} runId={run_id} isActive={active} />
         </Tabs.Content>
       </Tabs.Root>
     </div>
