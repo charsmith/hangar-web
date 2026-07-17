@@ -253,3 +253,27 @@ export interface SessionData {
 export interface LaunchRecord {
   target_dir?: string | null
 }
+
+/** Per-model aggregated usage statistics (30-day window) */
+export interface ModelUsageStat {
+  model: string          // normalized display name
+  rawModel: string       // slug after prefix strip, aggregation key
+  runs: number
+  turns: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cost: number
+}
+
+export interface ModelCostByDayEntry {
+  date: string  // yyyy-MM-dd
+  costs: { model: string; cost: number }[]
+}
+
+export interface ModelStats {
+  models: ModelUsageStat[]         // sorted by cost desc
+  costByDay: ModelCostByDayEntry[] // exactly 14 entries
+}

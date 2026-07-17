@@ -8,6 +8,7 @@ import { CostPerDayChart } from '@/components/charts/CostPerDayChart'
 import { RunsByCharterChart } from '@/components/charts/RunsByCharterChart'
 import { Skeleton } from '@/components/ui/SkeletonCard'
 import { Activity, TrendingUp, DollarSign, CheckCircle, Play } from 'lucide-react'
+import { ModelBreakdownSection } from '@/components/dashboard/ModelBreakdownSection'
 
 interface KpiCardProps {
   label: string
@@ -119,6 +120,8 @@ export default function DashboardPage() {
           <RunsByCharterChart data={stats.runsByCharter} />
         </ChartCard>
       )}
+
+      <ModelBreakdownSection />
 
       {/* Recent runs */}
       <div>

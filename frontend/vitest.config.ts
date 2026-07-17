@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    setupFiles: ['./tests/setup.ts'],
+    setupFiles: ['./vitest.polyfills.ts', './tests/setup.ts'],
     include: ['tests/unit/**/*.{test,spec}.{ts,tsx}'],
     exclude: ['tests/e2e/**', 'node_modules/**'],
     coverage: {
@@ -32,6 +32,8 @@ export default defineConfig({
         'src/components/runs/ChatMessage.tsx',
         'src/components/runs/AgentChatView.tsx',
         'src/components/runs/AgentChatTabs.tsx',
+        'src/lib/data/models.ts',
+        'src/lib/utils/normalizeModel.ts',
       ],
     },
   },

@@ -46,7 +46,7 @@ const OUTCOMES = new Set<ProducerOutcome>([
 const STEP_STATES = new Set(['pending', 'running', 'stopped', 'waiting', 'done', 'error'])
 const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000
 
-function getTeamsDir(): string {
+export function getTeamsDir(): string {
   return process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -132,7 +132,7 @@ function readManifest(filePath: string): RunManifest | null {
     return null
   }
 }
-function readRunManifest(runDir: string): RunManifest | null {
+export function readRunManifest(runDir: string): RunManifest | null {
   const current = readManifest(path.join(runDir, 'session', 'manifest.json'))
   return current ?? readManifest(path.join(runDir, 'manifest.json'))
 }

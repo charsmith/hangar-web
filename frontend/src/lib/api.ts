@@ -3,6 +3,7 @@ import useSWR, { type SWRConfiguration } from 'swr'
 import type {
   DashboardStats,
   DisplayStatus,
+  ModelStats,
   PaginatedResponse,
   RunDetail,
   RunSummary,
@@ -198,4 +199,8 @@ export function useRunAgent(
     fetcher,
     activeConfig(active, config)
   )
+}
+
+export function useModelStats(config?: SWRConfiguration<ModelStats>) {
+  return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, config)
 }
