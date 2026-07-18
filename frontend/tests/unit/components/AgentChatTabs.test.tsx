@@ -19,6 +19,7 @@ vi.mock('@/components/runs/AgentChatView', () => ({
 }))
 
 import { AgentChatTabs } from '@/components/runs/AgentChatTabs'
+import { useRunAgent } from '@/lib/api'
 
 // Minimal inline type for agent summaries passed as props
 type AgentSummary = {
@@ -369,5 +370,32 @@ describe('AgentChatTabs', () => {
     expect(btn.textContent).toMatch(/expand all/i)
     fireEvent.click(btn) // Expand all → Collapse all
     expect(btn.textContent).toMatch(/collapse all/i)
+  })
+
+  // ─── RED: key prop causes useRunAgent re-call with correct cname on tab switch ───
+
+  it('calls useRunAgent with the newly selected agent cname after switching tabs', () => {
+    const agents = [
+      makeAgent({ cname: 'agent-x', role: 'coordinator' }),
+      makeAgent({ cname: 'agent-y', role: 'specialist' }),
+    ]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    // Clear initial mount calls so we only assert post-tab-switch behaviour
+    vi.mocked(useRunAgent).mockClear()
+    // Click the agent-y tab
+    const tabs = screen.getAllByRole('tab')
+    const agentYTab = tabs.find((t) => t.textContent?.includes('agent-y'))!
+    fireEvent.click(agentYTab)
+    // After switching, AgentChatView with key="agent-y" mounts fresh,
+    // triggering useRunAgent('test', 'run-1', 'agent-y', false)
+    expect(vi.mocked(useRunAgent)).toHaveBeenCalledWith('test', 'run-1', 'agent-y', false)
   })
 })

@@ -4,7 +4,7 @@
  */
 import React from 'react'
 import { render, screen } from '@testing-library/react'
-import { describe, beforeEach, expect, it, vi } from 'vitest'
+import { describe, beforeEach, afterEach, expect, it, vi } from 'vitest'
 
 // Hoisted mock reference so it can be used both in vi.mock factory AND in assertions
 const { mockChatMessage } = vi.hoisted(() => ({
@@ -121,6 +121,80 @@ describe('AgentChatView', () => {
     // The scrollable message list container must have these classes for scroll containment
     const scrollContainer = document.querySelector('.overflow-y-auto.flex-1')
     expect(scrollContainer).toBeInTheDocument()
+  })
+
+  // ─── RED: scroll-to-bottom on mount (Tests 1, 2a, 2b, 3) ───────────────────
+
+  describe('scroll-to-bottom behavior', () => {
+    let scrollIntoViewMock: ReturnType<typeof vi.fn>
+
+    beforeEach(() => {
+      scrollIntoViewMock = vi.fn()
+      window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('calls scrollIntoView with behavior="instant" on mount when session has messages', () => {
+      const session: AgentSession = {
+        cname: 'coordinator',
+        agentName: 'my-coordinator',
+        role: 'coordinator',
+        model: null,
+        messages: [{ role: 'user', content: 'Hello', timestamp: 1000 }],
+        entryCount: 1,
+      }
+      render(<AgentChatView session={session} isLoading={false} isActive={false} />)
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'instant' })
+    })
+
+    it('does NOT call scrollIntoView on mount when session has zero messages', () => {
+      const session: AgentSession = {
+        cname: 'x',
+        agentName: 'x',
+        role: 'specialist',
+        model: null,
+        messages: [],
+        entryCount: 0,
+      }
+      render(<AgentChatView session={session} isLoading={false} isActive={false} />)
+      expect(scrollIntoViewMock).not.toHaveBeenCalledWith({ behavior: 'instant' })
+    })
+
+    it('does NOT call scrollIntoView on mount when session is null', () => {
+      render(<AgentChatView session={null} isLoading={false} isActive={false} />)
+      expect(scrollIntoViewMock).not.toHaveBeenCalledWith({ behavior: 'instant' })
+    })
+
+    it('calls scrollIntoView with behavior="smooth" when messages count increases after mount', () => {
+      const sessionV1: AgentSession = {
+        cname: 'coordinator',
+        agentName: 'my-coordinator',
+        role: 'coordinator',
+        model: null,
+        messages: [{ role: 'user', content: 'First', timestamp: 1000 }],
+        entryCount: 1,
+      }
+      const sessionV2: AgentSession = {
+        ...sessionV1,
+        messages: [
+          { role: 'user', content: 'First', timestamp: 1000 },
+          { role: 'assistant', content: 'Second', timestamp: 2000 },
+        ],
+        entryCount: 2,
+      }
+      const { rerender } = render(
+        <AgentChatView session={sessionV1} isLoading={false} isActive={false} />
+      )
+      scrollIntoViewMock.mockClear()
+      rerender(<AgentChatView session={sessionV2} isLoading={false} isActive={false} />)
+      const smoothCalls = scrollIntoViewMock.mock.calls.filter(
+        ([arg]: [{ behavior: string }]) => arg?.behavior === 'smooth'
+      )
+      expect(smoothCalls.length).toBeGreaterThanOrEqual(1)
+    })
   })
 
   it('passes thinkingExpandedGlobal prop to each ChatMessage element', () => {

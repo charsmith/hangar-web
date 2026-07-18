@@ -144,6 +144,7 @@ export function AgentChatTabs({
       {/* Chat view */}
       <div className="mt-2">
         <AgentChatView
+          key={effectiveCname ?? ''}
           session={agentSession ?? null}
           isLoading={sessionLoading}
           isActive={isActive}

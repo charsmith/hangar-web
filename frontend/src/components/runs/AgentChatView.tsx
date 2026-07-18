@@ -28,6 +28,15 @@ export function AgentChatView({
     }
   }, [session?.messages.length])
 
+  // Scroll to bottom instantly on mount (e.g. after tab switch via key remount)
+  // MUST be declared after the smooth-scroll effect: React fires effects in declaration
+  // order on mount; this instant call fires last and wins over the smooth call above.
+  useEffect(() => {
+    if (session?.messages.length && bottomRef.current?.scrollIntoView) {
+      bottomRef.current.scrollIntoView({ behavior: 'instant' })
+    }
+  }, [])
+
   if (isLoading && !session) {
     return (
       <div className="space-y-3 p-4" aria-busy="true" data-testid="chat-skeleton">
