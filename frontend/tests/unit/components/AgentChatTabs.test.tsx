@@ -3,7 +3,7 @@
  * RED phase — component does not exist yet, all tests will fail.
  */
 import React from 'react'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 // Mock the SWR-based hook for agent session data
@@ -152,5 +152,222 @@ describe('AgentChatTabs', () => {
     )
     // The message count badge should display "5"
     expect(screen.getByText('5')).toBeInTheDocument()
+  })
+
+  // ─── New UX improvement tests (RED — will FAIL until implementation) ────────────
+
+  it('pulsing dot appears with aria-hidden=true when isActive=true and agent has messageCount > 0', () => {
+    const agents = [makeAgent({ cname: 'active-agent', role: 'coordinator', messageCount: 3 })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={true}
+      />
+    )
+    const pulseDot = screen.getByTestId('agent-tab-pulse')
+    expect(pulseDot).toBeInTheDocument()
+    expect(pulseDot).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('no pulsing dot when isActive=false even if messageCount > 0', () => {
+    const agents = [makeAgent({ cname: 'idle-agent', role: 'coordinator', messageCount: 3 })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    expect(screen.queryByTestId('agent-tab-pulse')).not.toBeInTheDocument()
+  })
+
+  it('Follow checkbox is present in the tab bar', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    expect(screen.getByRole('checkbox', { name: /follow/i })).toBeInTheDocument()
+  })
+
+  it('Follow checkbox is checked by default when isActive=true', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={true}
+      />
+    )
+    expect(screen.getByRole('checkbox', { name: /follow/i })).toBeChecked()
+  })
+
+  it('Follow checkbox is unchecked by default when isActive=false', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    expect(screen.getByRole('checkbox', { name: /follow/i })).not.toBeChecked()
+  })
+
+  it('clicking a tab button unchecks the Follow checkbox', () => {
+    const agents = [
+      makeAgent({ cname: 'coord', role: 'coordinator' }),
+      makeAgent({ cname: 'worker', role: 'specialist' }),
+    ]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={true}
+      />
+    )
+    // Follow starts checked because isActive=true
+    const followCheckbox = screen.getByRole('checkbox', { name: /follow/i })
+    expect(followCheckbox).toBeChecked()
+    // Click the non-default (worker) tab
+    const tabs = screen.getAllByRole('tab')
+    const workerTab = tabs.find((t) => t.textContent?.includes('worker'))!
+    fireEvent.click(workerTab)
+    // Follow should now be unchecked
+    expect(followCheckbox).not.toBeChecked()
+  })
+
+  it('Follow mode auto-selects leftmost agent whose messageCount increased on rerender', () => {
+    const agentsV1 = [
+      makeAgent({ cname: 'agent-a', role: 'specialist', messageCount: 0 }),
+      makeAgent({ cname: 'agent-b', role: 'specialist', messageCount: 0 }),
+    ]
+    const { rerender } = render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agentsV1}
+        isLoading={false}
+        isActive={true}
+      />
+    )
+    // With isActive=true, Follow is on; default tab is agent-a (first, no coordinator)
+    const agentsV2 = [
+      makeAgent({ cname: 'agent-a', role: 'specialist', messageCount: 5 }),
+      makeAgent({ cname: 'agent-b', role: 'specialist', messageCount: 3 }),
+    ]
+    rerender(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agentsV2}
+        isLoading={false}
+        isActive={true}
+      />
+    )
+    // Follow should have selected the leftmost tab with increased count (agent-a)
+    const selectedTab = screen.getByRole('tab', { selected: true })
+    expect(selectedTab.textContent).toMatch(/agent-a/)
+  })
+
+  it('Show thinking checkbox is present in the tab bar', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    expect(screen.getByRole('checkbox', { name: /show thinking/i })).toBeInTheDocument()
+  })
+
+  it('Expand/Collapse all button is NOT visible when Show thinking is unchecked', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    // Show thinking defaults to unchecked; expand/collapse all should not be present
+    expect(screen.queryByTestId('expand-collapse-all')).not.toBeInTheDocument()
+  })
+
+  it('Collapse all button is visible after checking Show thinking', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: /show thinking/i }))
+    // After enabling Show thinking, expand/collapse all button appears
+    // thinkingExpandedGlobal defaults true → initial label is "Collapse all"
+    const btn = screen.getByTestId('expand-collapse-all')
+    expect(btn).toBeInTheDocument()
+    expect(btn.textContent).toMatch(/collapse all/i)
+  })
+
+  it('clicking Collapse all changes button label to Expand all', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: /show thinking/i }))
+    const btn = screen.getByTestId('expand-collapse-all')
+    expect(btn.textContent).toMatch(/collapse all/i)
+    fireEvent.click(btn)
+    expect(btn.textContent).toMatch(/expand all/i)
+  })
+
+  it('clicking Expand all after collapsing restores button label to Collapse all', () => {
+    const agents = [makeAgent({ cname: 'coord', role: 'coordinator' })]
+    render(
+      <AgentChatTabs
+        charter="test"
+        runId="run-1"
+        agents={agents}
+        isLoading={false}
+        isActive={false}
+      />
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: /show thinking/i }))
+    const btn = screen.getByTestId('expand-collapse-all')
+    fireEvent.click(btn) // Collapse all → Expand all
+    expect(btn.textContent).toMatch(/expand all/i)
+    fireEvent.click(btn) // Expand all → Collapse all
+    expect(btn.textContent).toMatch(/collapse all/i)
   })
 })
