@@ -1,6 +1,7 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
+import { assertSafeComponent, resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type {
   AgentSession,
   ParsedMessage,
@@ -204,15 +205,24 @@ function entryToMessage(
 /**
  * Resolve a session file path, falling back to PI_SESSIONS_DIR if needed.
  */
-export function resolveSessionFilePath(sessionFilePath: string): string {
-  if (fs.existsSync(sessionFilePath)) return sessionFilePath
+export function resolveSessionFilePath(sessionFilePath: string): string | null {
+  if (typeof sessionFilePath !== 'string' || sessionFilePath.includes('\\0')) return null
+  if (fs.existsSync(sessionFilePath)) {
+    try { if (fs.lstatSync(sessionFilePath).isSymbolicLink()) return null } catch { return null }
+    return sessionFilePath
+  }
   const sessionsDir = process.env.PI_SESSIONS_DIR
   if (sessionsDir) {
     const marker = '/sessions/'
     const idx = sessionFilePath.indexOf(marker)
     if (idx !== -1) {
       const suffix = sessionFilePath.slice(idx + marker.length)
-      return path.join(sessionsDir, suffix)
+      if (path.isAbsolute(suffix) || suffix.split('/').some((part) => part === '..' || part === '')) return null
+      const candidate = path.resolve(sessionsDir, suffix)
+      const relative = path.relative(path.resolve(sessionsDir), candidate)
+      if (!relative || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null
+      try { if (fs.existsSync(candidate) && fs.lstatSync(candidate).isSymbolicLink()) return null } catch { return null }
+      return candidate
     }
   }
   return sessionFilePath
@@ -308,7 +318,7 @@ export function getAgentSessions(
   for (const member of manifest.members) {
     if (!member.session_file) continue
     const resolvedPath = resolveSessionFilePath(member.session_file)
-    if (!fs.existsSync(resolvedPath)) continue
+    if (!resolvedPath || !fs.existsSync(resolvedPath)) continue
     const { messages, entryCount } = parseSessionFile(resolvedPath, truncateAt)
     sessions.push({
       cname: member.cname,
@@ -333,7 +343,11 @@ export function getAgentSession(
   truncateAt = 5000
 ): AgentSession | null {
   const teamsDir = process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
-  const manifestPath = path.join(teamsDir, charter, runId, 'session', 'manifest.json')
+  let manifestPath: string
+  try { manifestPath = resolveExistingContainedPath(resolveRunDir(teamsDir, charter, runId), ['session', 'manifest.json']) } catch (error) {
+    if (error instanceof PathSafetyError) return null
+    return null
+  }
 
   let manifestRaw: unknown
   try {
@@ -344,11 +358,25 @@ export function getAgentSession(
 
   if (!isRecord(manifestRaw) || !Array.isArray(manifestRaw.members)) return null
 
+  try { assertSafeComponent(cname, 'agent name') } catch { return null }
   const members = manifestRaw.members as ManifestMember[]
-  const member = members.find((m) => m.cname === cname)
+  const member = members.find((m) => m.cname === cname && typeof m.cname === 'string')
   if (!member?.session_file) return null
 
-  const resolvedPath = resolveSessionFilePath(member.session_file)
+  const sessionDir = path.dirname(manifestPath)
+  const rawSessionPath = member.session_file
+  if (path.isAbsolute(rawSessionPath)) {
+    const legacyPath = resolveSessionFilePath(rawSessionPath)
+    if (!legacyPath || !fs.existsSync(legacyPath)) return null
+    try { if (fs.lstatSync(legacyPath).isSymbolicLink()) return null } catch { return null }
+    const { messages, entryCount } = parseSessionFile(legacyPath, truncateAt)
+    return { cname: member.cname, agentName: member.agent, role: member.role, model: member.model ?? null, messages, entryCount }
+  }
+  if (rawSessionPath.split(/[\\\\/]+/).some((part) => part === '..' || part === '')) return null
+  const resolvedPath = path.resolve(sessionDir, rawSessionPath)
+  const relative = path.relative(sessionDir, resolvedPath)
+  if (!relative || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null
+  try { if (fs.lstatSync(resolvedPath).isSymbolicLink()) return null } catch { return null }
   if (!fs.existsSync(resolvedPath)) return null
 
   const { messages, entryCount } = parseSessionFile(resolvedPath, truncateAt)

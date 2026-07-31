@@ -7,14 +7,17 @@ import type { RunUsage } from '@/lib/types/run'
 interface CostDisplayProps {
   cost: number
   usage?: RunUsage
+  live?: boolean
   className?: string
 }
 
-export function CostDisplay({ cost, usage, className }: CostDisplayProps) {
-  const formatted = formatCost(cost)
+export function CostDisplay({ cost, usage, live = false, className }: CostDisplayProps) {
+  const hasLiveAmount = live && Number.isFinite(cost) && cost > 0
+  const formatted = hasLiveAmount || !live ? formatCost(cost) : 'Live —'
+  const label = hasLiveAmount ? `${formatted} · Live cost so far` : formatted
 
   if (!usage || !usage.total) {
-    return <span className={className ?? 'text-sm tabular-nums'}>{formatted}</span>
+    return <span aria-label={live ? `Live cost so far: ${formatted}` : undefined} className={className ?? 'text-sm tabular-nums'}>{label}</span>
   }
 
   return (
@@ -22,7 +25,7 @@ export function CostDisplay({ cost, usage, className }: CostDisplayProps) {
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <span className={`cursor-help underline decoration-dotted decoration-[oklch(0.58_0.010_250)] ${className ?? 'text-sm tabular-nums'}`}>
-            {formatted}
+            <span aria-label={live ? `Live cost so far: ${formatted}` : undefined}>{label}</span>
           </span>
         </Tooltip.Trigger>
         <Tooltip.Portal>

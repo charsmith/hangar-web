@@ -56,7 +56,10 @@ export function useRuns(
   query: RunsQuery = {},
   config?: SWRConfiguration<PaginatedResponse<RunSummary>>
 ) {
-  return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, config)
+  return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, {
+    refreshInterval: (latest) => latest?.items.some((run) => run.status === 'starting' || run.status === 'running') ? ACTIVE_POLL_INTERVAL_MS : 0,
+    ...config,
+  })
 }
 export function useRunDetail(charter: string, runId: string, config?: SWRConfiguration<RunDetail>) {
   const key = charter && runId ? `${BASE}/runs/${charter}/${runId}` : null

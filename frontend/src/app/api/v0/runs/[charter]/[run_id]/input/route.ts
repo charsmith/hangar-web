@@ -1,3 +1,4 @@
+import { validatePathParams } from '@/lib/api/pathParams'
 import { NextRequest, NextResponse } from 'next/server'
 import { getRunInput } from '@/lib/data/runs'
 
@@ -8,6 +9,7 @@ export function GET(
   { params }: { params: Promise<{ charter: string; run_id: string }> }
 ) {
   return params.then(({ charter, run_id }) => {
+    if (!validatePathParams([charter, run_id])) return NextResponse.json({ error: 'Invalid path parameters' }, { status: 400 })
     try {
       const content = getRunInput(charter, run_id)
       if (content === null) {

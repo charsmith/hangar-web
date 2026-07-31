@@ -199,6 +199,29 @@ describe('getCharterStepStats', () => {
     expect(stats['implement'].medianMs).toBe(10_000)
   })
 
+  it('excludes symlinked run entries from runMedianMs even when the target has a valid manifest', async () => {
+    const target = path.join(root, 'outside-run')
+    fs.mkdirSync(path.join(target, 'session'), { recursive: true })
+    fs.writeFileSync(path.join(target, 'session', 'manifest.json'), JSON.stringify({
+      charter: 'my-charter', kind: 'team', run_id: 'linked', task: 'linked',
+      started: '2026-01-01T00:00:00.000Z', completed: '2026-01-01T00:10:00.000Z', outcome: 'success',
+    }))
+    const charterDir = path.join(root, 'my-charter'); fs.mkdirSync(charterDir, { recursive: true })
+    fs.symlinkSync(target, path.join(charterDir, 'linked'))
+    for (const [runId, started, completed] of [
+      ['real-1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z'],
+      ['real-2', '2026-01-01T00:00:00.000Z', '2026-01-01T00:02:00.000Z'],
+    ]) {
+      writeManifest(root, 'my-charter', runId, {
+        charter: 'my-charter', kind: 'team', run_id: runId, task: 'real',
+        started, completed, outcome: 'success',
+      })
+    }
+    const { getCharterStepStats } = await data()
+    // Only real runs count: median is 90s; including the symlink would make it 120s.
+    expect(getCharterStepStats('my-charter').runMedianMs).toBe(90_000)
+  })
+
   it('ignores runs with malformed task-ledger.json', async () => {
     const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
     // Write invalid JSON in one run directory

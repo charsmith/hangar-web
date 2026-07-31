@@ -39,6 +39,15 @@ async function remove(name: string, body: unknown) {
 }
 
 describe('charter deletion route taxonomy and DTO safety', () => {
+  it('rejects DELETE on the base charter resource with 405 and never invokes cleanup', async () => {
+    const { DELETE } = await import('@/app/api/v0/charters/[name]/route')
+    const response = await DELETE(new NextRequest('http://localhost/charters/x', { method: 'DELETE' }), {
+      params: Promise.resolve({ name: 'x' }),
+    })
+    expect(response.status).toBe(405)
+    expect(response.headers.get('allow')).toBe('GET')
+    expect(mocks.executeCleanup).not.toHaveBeenCalled()
+  })
   it.each(['../x', 'a/b', '/root'])(
     'returns 400 for unsafe preview name %s without invoking cleanup',
     async (name) => {

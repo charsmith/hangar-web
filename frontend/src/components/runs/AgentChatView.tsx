@@ -21,21 +21,25 @@ export function AgentChatView({
   thinkingExpandedGlobal,
 }: AgentChatViewProps): React.ReactElement {
   const bottomRef = useRef<HTMLDivElement>(null)
+  const messageCount = session?.messages.length ?? 0
 
   useEffect(() => {
-    if (session?.messages.length && bottomRef.current?.scrollIntoView) {
+    if (messageCount > 0 && bottomRef.current?.scrollIntoView) {
       bottomRef.current.scrollIntoView({ behavior: 'smooth' })
     }
-  }, [session?.messages.length])
+  }, [messageCount])
 
   // Scroll to bottom instantly on mount (e.g. after tab switch via key remount)
   // MUST be declared after the smooth-scroll effect: React fires effects in declaration
   // order on mount; this instant call fires last and wins over the smooth call above.
+  // Mount-only by design; preserve instant scroll on tab remount.
+  /* eslint-disable react-hooks/exhaustive-deps */
   useEffect(() => {
-    if (session?.messages.length && bottomRef.current?.scrollIntoView) {
+    if (messageCount > 0 && bottomRef.current?.scrollIntoView) {
       bottomRef.current.scrollIntoView({ behavior: 'instant' })
     }
   }, [])
+  /* eslint-enable react-hooks/exhaustive-deps */
 
   if (isLoading && !session) {
     return (

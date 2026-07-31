@@ -31,16 +31,7 @@ function fail(status: number, message: string): never {
   throw new CleanupError(status, message)
 }
 function validateName(name: string, label = 'name'): void {
-  if (
-    !name ||
-    name === '.' ||
-    name === '..' ||
-    !/^-?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) ||
-    name.includes('/') ||
-    name.includes('\\') ||
-    path.isAbsolute(name)
-  )
-    fail(400, `Invalid ${label}`)
+  if (!name || name === '.' || name === '..' || !/^-?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes('/') || name.includes('\\') || path.isAbsolute(name)) fail(400, `Invalid ${label}`)
 }
 function repoRoot(source: CatalogSource): string | null {
   return source === 'hangar'
@@ -73,7 +64,10 @@ function validateTarget(source: CatalogSource, relative: string): InternalTarget
   } catch {
     fail(409, `Repository ${source} is unavailable`)
   }
-  const absolute = path.resolve(root, relative)
+  if (!relative || relative.includes('\\0')) fail(409, 'Unsafe target')
+  const parts = relative.split(/[\\\\/]+/)
+  if (parts.some((part) => !part || part === '.' || part === '..')) fail(409, 'Unsafe target')
+  const absolute = path.resolve(root, ...parts)
   const rel = path.relative(root, absolute)
   if (!isContainedRelative(rel)) fail(409, 'Target escapes repository')
   let stat: fs.Stats
@@ -311,10 +305,15 @@ export function executeCleanup(charterName: string, options: CleanupOptions): Ch
   }
   let deletedRuns = false
   try {
-    fs.rmSync(path.join(process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams', charterName), {
-      recursive: true,
-      force: true,
-    })
+    const teamsRoot = process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
+    const artifact = path.resolve(teamsRoot, charterName)
+    const artifactRel = path.relative(path.resolve(teamsRoot), artifact)
+    if (!isContainedRelative(artifactRel)) fail(409, 'Unsafe run artifact')
+    if (fs.existsSync(artifact)) {
+      const artifactStat = fs.lstatSync(artifact)
+      if (artifactStat.isSymbolicLink() || !artifactStat.isDirectory()) fail(409, 'Unsafe run artifact')
+      fs.rmSync(artifact, { recursive: true, force: true })
+    }
     deletedRuns = true
   } catch (error) {
     return {

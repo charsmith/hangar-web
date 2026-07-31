@@ -46,6 +46,11 @@ export function GET(req: NextRequest): NextResponse {
       if (page === null || pageSize === null)
         return NextResponse.json({ error: 'Invalid pagination' }, { status: 400 })
     }
+    const charter = params.get('charter') ?? undefined
+    if (charter !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(charter))
+      return NextResponse.json({ error: 'Invalid charter' }, { status: 400 })
+    const search = params.get('search') ?? undefined
+    if (search !== undefined && search.length > 200) return NextResponse.json({ error: 'Invalid search' }, { status: 400 })
     const statusValue = params.has('status') ? params.get('status') : params.get('outcome')
     if (statusValue !== null && !STATUSES.has(statusValue as DisplayStatus))
       return NextResponse.json({ error: 'Invalid status' }, { status: 400 })
@@ -53,8 +58,8 @@ export function GET(req: NextRequest): NextResponse {
       listRunsPage({
         page,
         page_size: pageSize,
-        charter: params.get('charter') ?? undefined,
-        search: params.get('search') ?? undefined,
+        charter,
+        search,
         status: statusValue as DisplayStatus | undefined,
       })
     )

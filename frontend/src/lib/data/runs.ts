@@ -1,7 +1,8 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
-import { format, parseISO, isToday, subDays, startOfDay } from 'date-fns'
+import { parseISO } from 'date-fns'
+import { resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { computeTaskProgress } from '../utils/retryChains'
@@ -136,6 +137,20 @@ export function readRunManifest(runDir: string): RunManifest | null {
   const current = readManifest(path.join(runDir, 'session', 'manifest.json'))
   return current ?? readManifest(path.join(runDir, 'manifest.json'))
 }
+function liveCost(manifest: RunManifest, status: DisplayStatus): number | undefined {
+  if (manifest.kind !== 'team' || !isActiveStatus(status)) return undefined
+  const total = manifest.usage?.total_cost
+  if (typeof total === 'number' && Number.isFinite(total) && total >= 0) return total
+  const seen = new Map<string, number>()
+  for (const entry of manifest.usage?.per_agent ?? []) {
+    const value = entry.usage?.cost ?? entry.cost
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue
+    const identity = entry.cname ?? entry.agent
+    if (!identity) continue
+    seen.set(identity, Math.max(seen.get(identity) ?? 0, value))
+  }
+  return [...seen.values()].reduce((sum, value) => sum + value, 0)
+}
 function resolveSessionDir(runDir: string): string {
   const current = path.join(runDir, 'session')
   return fs.existsSync(current) ? current : runDir
@@ -258,7 +273,8 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     ...(manifest.kind === 'team' && manifest.team_state ? { team_state: manifest.team_state } : {}),
     status,
     result: resolveRunResult(manifest.outcome, status),
-    cost: normalizedCost(manifest),
+    cost: status === 'starting' || status === 'running' ? null : normalizedCost(manifest),
+    ...(liveCost(manifest, status) !== undefined ? { liveCost: liveCost(manifest, status) } : {}),
     durationMs: completed ? Date.parse(completed) - Date.parse(manifest.started) : undefined,
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
     targetDir: resolveTargetDir(manifest, runDir),
@@ -285,9 +301,12 @@ export function collectAllRuns(): RunSummary[] {
       continue
     }
     for (const runName of runNames) {
-      const runDir = path.join(charterDir, runName)
+      let runDir: string
+      try { runDir = resolveRunDir(getTeamsDir(), charter, runName) } catch { continue }
       const manifest = readRunManifest(runDir)
-      if (manifest) result.push(toSummary(manifest, runDir))
+      const sameRun = manifest && manifest.charter === charter &&
+        (manifest.run_id === runName || (/^\d+$/.test(manifest.run_id) && /^\d+$/.test(runName) && Number(manifest.run_id) === Number(runName)))
+      if (sameRun) result.push(toSummary(manifest, runDir))
     }
   }
   return result.sort((a, b) => {
@@ -321,8 +340,13 @@ export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<R
 export const listRuns = listRunsPage
 
 export function getRun(charter: string, runId: string): RunDetail | null {
-  const runDir = path.join(getTeamsDir(), charter, runId)
+  let runDir: string
+  try { runDir = resolveRunDir(getTeamsDir(), charter, runId) } catch (error) {
+    if (error instanceof PathSafetyError) return null
+    return null
+  }
   const manifest = readRunManifest(runDir)
+  if (manifest && (manifest.charter !== charter || manifest.run_id !== runId)) return null
   if (!manifest) return null
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { taskProgress: _tp, ...summary } = toSummary(manifest, runDir)
@@ -330,14 +354,14 @@ export function getRun(charter: string, runId: string): RunDetail | null {
 }
 export function getRunInput(charter: string, runId: string): string | null {
   try {
-    return fs.readFileSync(path.join(getTeamsDir(), charter, runId, 'input.md'), 'utf8')
+    return fs.readFileSync(resolveExistingContainedPath(resolveRunDir(getTeamsDir(), charter, runId), ['input.md']), 'utf8')
   } catch {
     return null
   }
 }
 export function getRunOutput(charter: string, runId: string): string | null {
   try {
-    return fs.readFileSync(path.join(getTeamsDir(), charter, runId, 'output.md'), 'utf8')
+    return fs.readFileSync(resolveExistingContainedPath(resolveRunDir(getTeamsDir(), charter, runId), ['output.md']), 'utf8')
   } catch {
     return null
   }
@@ -350,8 +374,10 @@ export function getStats(): DashboardStats {
   const now = new Date()
   const dayMap = new Map<string, RunsByDay>()
   const costMap = new Map<string, number>()
+  const utcDate = (date: Date): string => date.toISOString().slice(0, 10)
+  const utcMidnight = (date: Date): Date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
   for (let index = 13; index >= 0; index--) {
-    const date = format(startOfDay(subDays(now, index)), 'yyyy-MM-dd')
+    const date = utcDate(new Date(utcMidnight(now).getTime() - index * 86400000))
     dayMap.set(date, {
       date,
       starting: 0,
@@ -369,7 +395,9 @@ export function getStats(): DashboardStats {
     costMap.set(date, 0)
   }
   for (const run of all) {
-    const date = format(parseISO(run.started), 'yyyy-MM-dd')
+    const parsed = parseISO(run.started)
+    if (Number.isNaN(parsed.getTime())) continue
+    const date = utcDate(parsed)
     const bucket = dayMap.get(date)
     if (bucket) {
       bucket[run.status]++
@@ -379,7 +407,7 @@ export function getStats(): DashboardStats {
       costMap.set(date, (costMap.get(date) ?? 0) + (run.cost ?? 0))
     }
   }
-  const cutoff = subDays(now, 30)
+  const cutoff = new Date(now.getTime() - 30 * 86400000)
   const grouped = new Map<string, RunSummary[]>()
   for (const run of all.filter((item) => parseISO(item.started) >= cutoff))
     grouped.set(run.charter, [...(grouped.get(run.charter) ?? []), run])
@@ -398,7 +426,10 @@ export function getStats(): DashboardStats {
     .slice(0, 10)
   return {
     totalRuns: all.length,
-    runsToday: all.filter((run) => isToday(parseISO(run.started))).length,
+    runsToday: all.filter((run) => {
+      const parsed = parseISO(run.started)
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)
+    }).length,
     successRate: eligible.length ? (successes * 100) / eligible.length : 0,
     totalCost: all.reduce((sum, run) => sum + (run.cost ?? 0), 0),
     activeRuns: all.filter((run) => isActiveStatus(run.status)).length,
@@ -418,7 +449,8 @@ export function getCharterLastRun(charterName: string): string | undefined {
 }
 
 export function getRunSession(charter: string, runId: string): SessionData | null {
-  const runDir = path.join(getTeamsDir(), charter, runId)
+  let runDir: string
+  try { runDir = resolveRunDir(getTeamsDir(), charter, runId) } catch (error) { if (error instanceof PathSafetyError) return null; return null }
   const sessionDir = resolveSessionDir(runDir)
   try {
     if (!fs.statSync(sessionDir).isDirectory()) return null
@@ -452,10 +484,9 @@ export function getRunSessionMd(
   file: 'blackboard' | 'info' | 'setup'
 ): string | null {
   try {
-    return fs.readFileSync(
-      path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), `${file}.md`),
-      'utf8'
-    )
+    const runDir = resolveRunDir(getTeamsDir(), charter, runId)
+    const sessionDir = resolveSessionDir(runDir)
+    return fs.readFileSync(resolveExistingContainedPath(sessionDir, [`${file}.md`]), 'utf8')
   } catch {
     return null
   }
@@ -555,12 +586,9 @@ function validateV1Subtask(value: unknown): TaskSubtask | null {
 export function getRunTaskLedger(charter: string, runId: string): TaskLedger | null {
   let raw: unknown
   try {
-    raw = JSON.parse(
-      fs.readFileSync(
-        path.join(resolveSessionDir(path.join(getTeamsDir(), charter, runId)), 'task-ledger.json'),
-        'utf8'
-      )
-    )
+    const runDir = resolveRunDir(getTeamsDir(), charter, runId)
+    const sessionDir = resolveSessionDir(runDir)
+    raw = JSON.parse(fs.readFileSync(resolveExistingContainedPath(sessionDir, ['task-ledger.json']), 'utf8'))
   } catch {
     return null
   }
@@ -637,6 +665,8 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
   const stepAccumulator    = new Map<string, StepTimingSample[]>()
   const assigneeAccumulator = new Map<string, StepTimingSample[]>()
   for (const runName of runNames) {
+    let runDir: string
+    try { runDir = resolveRunDir(getTeamsDir(), charter, runName); if (!fs.statSync(runDir).isDirectory()) continue } catch (error) { if (error instanceof PathSafetyError) continue; continue }
     const ledger = getRunTaskLedger(charter, runName)
     if (!ledger) continue
     for (const subtask of ledger.subtasks) {
@@ -672,9 +702,11 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
   // Compute median total run duration from completed runs
   const runDurations: number[] = []
   for (const runName of runNames) {
-    const runDir = path.join(charterDir, runName)
+    let runDir: string
+    try { runDir = resolveRunDir(getTeamsDir(), charter, runName) } catch (error) { if (error instanceof PathSafetyError) continue; continue }
     const manifest = readRunManifest(runDir)
-    if (manifest?.completed && manifest.started) {
+    if (manifest?.charter !== charter || manifest?.completed === undefined || manifest.started === undefined) continue
+    if (manifest.completed && manifest.started) {
       const ms = Date.parse(manifest.completed) - Date.parse(manifest.started)
       if (ms > 0) runDurations.push(ms)
     }

@@ -99,7 +99,8 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
             label: 'Cost',
             value: (
               <CostDisplay
-                cost={run.cost ?? 0}
+                cost={run.liveCost ?? run.cost ?? 0}
+                live={run.liveCost !== undefined}
                 usage={run.kind === 'team' ? (run.usage ?? undefined) : undefined}
               />
             ),
