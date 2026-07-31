@@ -6,6 +6,7 @@ import { resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { computeTaskProgress } from '../utils/retryChains'
+import { getMemberSessionCosts } from './sessions'
 import type {
   ChainRunStep,
   ComsEvent,
@@ -17,6 +18,7 @@ import type {
   ProducerOutcome,
   RunDetail,
   RunManifest,
+  RunMember,
   RunResult,
   RunSummary,
   RunsByCharter,
@@ -137,19 +139,42 @@ export function readRunManifest(runDir: string): RunManifest | null {
   const current = readManifest(path.join(runDir, 'session', 'manifest.json'))
   return current ?? readManifest(path.join(runDir, 'manifest.json'))
 }
-function liveCost(manifest: RunManifest, status: DisplayStatus): number | undefined {
+function liveCost(manifest: RunManifest, status: DisplayStatus, runDir: string): number | undefined {
   if (manifest.kind !== 'team' || !isActiveStatus(status)) return undefined
-  const total = manifest.usage?.total_cost
-  if (typeof total === 'number' && Number.isFinite(total) && total >= 0) return total
-  const seen = new Map<string, number>()
+  const sessionDir = resolveSessionDir(runDir)
+  const sessionManifestPath = path.join(sessionDir, 'manifest.json')
+  let sessionMembers: RunMember[] | null = null
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(sessionManifestPath, 'utf8'))
+    if (isRecord(parsed) && Array.isArray(parsed.members)) sessionMembers = parsed.members as RunMember[]
+  } catch { /* session manifest is optional */ }
+
+  const fallback = new Map<string, number>()
   for (const entry of manifest.usage?.per_agent ?? []) {
     const value = entry.usage?.cost ?? entry.cost
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue
     const identity = entry.cname ?? entry.agent
-    if (!identity) continue
-    seen.set(identity, Math.max(seen.get(identity) ?? 0, value))
+    if (identity && typeof value === 'number' && Number.isFinite(value) && value >= 0)
+      fallback.set(identity, Math.max(fallback.get(identity) ?? 0, value))
   }
-  return [...seen.values()].reduce((sum, value) => sum + value, 0)
+  if (sessionMembers) {
+    const sessionCosts = getMemberSessionCosts({ members: sessionMembers }, sessionDir)
+    let total = 0
+    let usable = false
+    for (const member of sessionMembers) {
+      const identity = member.cname ?? member.agent
+      const sessionValue = sessionCosts.get(identity)
+      if (sessionValue !== undefined) { total += sessionValue; usable = true }
+      else {
+        const value = member.usage?.cost ?? fallback.get(identity)
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) { total += value; usable = true }
+      }
+    }
+    if (usable) return total
+  }
+  const totalCost = manifest.usage?.total_cost
+  if (typeof totalCost === 'number' && Number.isFinite(totalCost) && totalCost >= 0) return totalCost
+  if (fallback.size > 0) return [...fallback.values()].reduce((sum, value) => sum + value, 0)
+  return undefined
 }
 function resolveSessionDir(runDir: string): string {
   const current = path.join(runDir, 'session')
@@ -274,7 +299,7 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     status,
     result: resolveRunResult(manifest.outcome, status),
     cost: status === 'starting' || status === 'running' ? null : normalizedCost(manifest),
-    ...(liveCost(manifest, status) !== undefined ? { liveCost: liveCost(manifest, status) } : {}),
+    ...(liveCost(manifest, status, runDir) !== undefined ? { liveCost: liveCost(manifest, status, runDir) } : {}),
     durationMs: completed ? Date.parse(completed) - Date.parse(manifest.started) : undefined,
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
     targetDir: resolveTargetDir(manifest, runDir),

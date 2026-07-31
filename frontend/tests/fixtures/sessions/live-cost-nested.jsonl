@@ -1,0 +1,5 @@
+{"type":"message","id":"m1","message":{"role":"assistant","usage":{"cost":{"total":0.12}},"content":[{"type":"text","text":"first"}]}}
+{"type":"message","id":"m2","message":{"role":"assistant","usage":{"cost":{"total":0.08}},"content":[{"type":"text","text":"decreasing cumulative snapshot"}]}}
+{"type":"message","id":"m3","message":{"role":"assistant","usage":{"cost":{"total":0.25}},"content":[{"type":"text","text":"third"}]}}
+not-json-partial
+{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":"invalid"}}}}

@@ -206,7 +206,7 @@ function entryToMessage(
  * Resolve a session file path, falling back to PI_SESSIONS_DIR if needed.
  */
 export function resolveSessionFilePath(sessionFilePath: string): string | null {
-  if (typeof sessionFilePath !== 'string' || sessionFilePath.includes('\\0')) return null
+  if (typeof sessionFilePath !== 'string' || sessionFilePath.includes('\\0') || sessionFilePath.includes('\0')) return null
   if (fs.existsSync(sessionFilePath)) {
     try { if (fs.lstatSync(sessionFilePath).isSymbolicLink()) return null } catch { return null }
     return sessionFilePath
@@ -310,6 +310,80 @@ export function parseSessionFile(
  * Build AgentSession[] from a manifest-like object (pre-loaded by the caller).
  * Members without session_file or with unresolvable paths are silently skipped.
  */
+/**
+ * Aggregate usage costs from all readable member session JSONL files.
+ * Returns undefined when no member file provides a usable cost; an empty
+ * readable file is authoritative and returns zero. Paths are resolved once
+ * and duplicate member references are only read once.
+ */
+export function getMemberSessionCosts(
+  manifest: ManifestLike,
+  sessionDir?: string
+): Map<string, number | undefined> {
+  const seen = new Set<string>()
+  const costs = new Map<string, number | undefined>()
+
+  for (const member of manifest.members) {
+    if (!isRecord(member) || typeof member.session_file !== 'string') continue
+    const raw = member.session_file
+    if (raw.includes('\0') || raw.includes('\\0')) continue
+    let candidate: string
+    if (path.isAbsolute(raw)) {
+      const resolved = resolveSessionFilePath(raw)
+      if (!resolved) continue
+      candidate = resolved
+    } else {
+      if (!sessionDir || raw.split(/[\\\\/]+/).some((part) => part === '..' || part === '')) continue
+      candidate = path.resolve(sessionDir, raw)
+      const relative = path.relative(path.resolve(sessionDir), candidate)
+      if (!relative || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue
+      const resolved = resolveSessionFilePath(candidate)
+      if (!resolved) continue
+      candidate = resolved
+    }
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+
+    let content: string
+    try {
+      if (fs.lstatSync(candidate).isSymbolicLink()) continue
+      content = fs.readFileSync(candidate, 'utf8')
+    } catch {
+      continue
+    }
+    const identity = typeof member.cname === 'string' && member.cname !== '' ? member.cname : member.agent
+    if (content.trim() === '') {
+      if (identity) costs.set(identity, 0)
+      continue
+    }
+    let total = 0
+    let foundCost = false
+    for (const line of content.split('\n')) {
+      if (line.trim() === '') continue
+      let parsed: unknown
+      try { parsed = JSON.parse(line) as unknown } catch { continue }
+      if (!isRecord(parsed) || parsed.type !== 'message' || !isRecord(parsed.message)) continue
+      const usage = parsed.message.usage
+      if (!isRecord(usage) || !isRecord(usage.cost)) continue
+      const cost = usage.cost.total
+      if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) continue
+        total += cost
+      foundCost = true
+    }
+    if (identity && foundCost) costs.set(identity, total)
+  }
+  return costs
+}
+
+export function aggregateSessionCosts(
+  manifest: ManifestLike,
+  sessionDir?: string
+): number | undefined {
+  const costs = getMemberSessionCosts(manifest, sessionDir)
+  if (costs.size === 0) return undefined
+  return [...costs.values()].reduce((sum: number, value: number | undefined) => sum + (value ?? 0), 0)
+}
+
 export function getAgentSessions(
   manifest: ManifestLike,
   truncateAt = 2000
