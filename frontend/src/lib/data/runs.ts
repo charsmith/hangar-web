@@ -7,6 +7,7 @@ import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStat
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { computeTaskProgress } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
+import { resolveActualRunTiming } from '../utils/runTiming'
 import type {
   ChainRunStep,
   ComsEvent,
@@ -274,6 +275,7 @@ function normalizedCost(manifest: RunManifest): number | null {
 function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
+  const timing = resolveActualRunTiming(manifest.started, completed)
   const activityMs = latestActivity(runDir)
   const lastActivityAt = activityMs > 0 ? new Date(activityMs).toISOString() : manifest.started
 
@@ -300,7 +302,9 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     result: resolveRunResult(manifest.outcome, status),
     cost: status === 'starting' || status === 'running' ? null : normalizedCost(manifest),
     ...(liveCost(manifest, status, runDir) !== undefined ? { liveCost: liveCost(manifest, status, runDir) } : {}),
-    durationMs: completed ? Date.parse(completed) - Date.parse(manifest.started) : undefined,
+    ...(timing.durationMs !== null
+      ? { durationMs: timing.durationMs }
+      : {}),
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
     targetDir: resolveTargetDir(manifest, runDir),
   }

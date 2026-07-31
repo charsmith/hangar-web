@@ -27,6 +27,7 @@ import { formatTokens } from '@/lib/utils'
 import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import { computeETA } from '@/lib/utils/etaCalc'
 import { LiveDurationDisplay } from '@/components/ui/LiveDurationDisplay'
+import { isValidTimestamp } from '@/lib/utils/runTiming'
 import { ComsPlayer } from '@/components/runs/ComsPlayer'
 import { ComsTimeline } from '@/components/runs/ComsTimeline'
 import { MessageModal } from '@/components/runs/MessageModal'
@@ -49,7 +50,9 @@ interface OverviewTabProps {
 }
 
 function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
-  const isRunning = run.status === 'starting' || run.status === 'running'
+  const isActive = run.status === 'starting' || run.status === 'running'
+  const hasValidStart = isValidTimestamp(run.started)
+  const hasValidCompletion = isValidTimestamp(run.completed)
 
   // Step progress computation
   const subtasks = tasksState.data?.subtasks ?? []
@@ -60,7 +63,7 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
 
   // ETA computation (only for running runs with full data)
   let etaRemainingMs: number | null | undefined = undefined
-  if (isRunning && tasksState.data && stepStatsState.data) {
+  if (isActive && !hasValidCompletion && hasValidStart && tasksState.data && stepStatsState.data) {
     const result = computeETA({
       subtasks: tasksState.data.subtasks,
       stepStats: stepStatsState.data.stepStats,
@@ -79,19 +82,23 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
           { label: 'Result', value: <ResultBadge result={run.result} /> },
           {
             label: 'Started',
-            value: <span className="text-sm">{format(new Date(run.started), 'PPp')}</span>,
+            value: hasValidStart
+              ? <span className="text-sm">{format(new Date(run.started), 'PPp')}</span>
+              : <span className="text-sm text-[oklch(0.40_0.010_250)]">—</span>,
           },
           {
             label: 'End',
-            value: run.completed ? (
-              <span className="text-sm">{format(new Date(run.completed), 'PPp')}</span>
-            ) : (
+            value: hasValidCompletion ? (
+              <span className="text-sm">{format(new Date(run.completed!), 'PPp')}</span>
+            ) : isActive ? (
               <span className="text-sm text-[oklch(0.40_0.010_250)]">In progress</span>
+            ) : (
+              <span className="text-sm text-[oklch(0.40_0.010_250)]">Not recorded</span>
             ),
           },
           {
             label: 'Duration',
-            value: isRunning
+            value: isActive && !hasValidCompletion && hasValidStart
               ? <LiveDurationDisplay startedAt={run.started} remainingMs={etaRemainingMs} />
               : <DurationDisplay durationMs={run.durationMs} />,
           },
@@ -120,7 +127,7 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
             value: (
               <div className="space-y-1">
                 <span className="text-sm tabular-nums">{doneChains} / {totalChains} done</span>
-                {isRunning && (
+                {isActive && (
                   <div className="h-1.5 w-full rounded-full bg-[oklch(0.20_0.010_250)] overflow-hidden">
                     <div
                       className="h-full rounded-full bg-[oklch(0.65_0.20_250)] transition-all"

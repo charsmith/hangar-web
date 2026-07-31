@@ -10,25 +10,28 @@ interface LiveDurationDisplayProps {
 }
 
 export function LiveDurationDisplay({ startedAt, remainingMs, className }: LiveDurationDisplayProps) {
-  const [elapsedMs, setElapsedMs] = useState(() => Date.now() - Date.parse(startedAt))
+  const startedMs = Date.parse(startedAt)
+  const validStart = Number.isFinite(startedMs)
+  const [elapsedMs, setElapsedMs] = useState(() => validStart ? Math.max(0, Date.now() - startedMs) : null)
 
   useEffect(() => {
+    if (!validStart) return undefined
     const id = setInterval(() => {
-      setElapsedMs(Date.now() - Date.parse(startedAt))
+      setElapsedMs(Math.max(0, Date.now() - startedMs))
     }, 1_000)
     return () => clearInterval(id)
-  }, [startedAt])
+  }, [startedAt, startedMs, validStart])
 
-  const etaLabel =
-    remainingMs != null && remainingMs > 0
-      ? `~${formatDurationMs(remainingMs)} left`
-      : remainingMs === 0
-      ? 'finishing…'
-      : null
+  const validRemaining = typeof remainingMs === 'number' && Number.isFinite(remainingMs) && remainingMs >= 0
+  const etaLabel = validRemaining && remainingMs! > 0
+    ? `~${formatDurationMs(remainingMs!)} left`
+    : validRemaining && remainingMs === 0
+    ? 'finishing…'
+    : null
 
   return (
     <span suppressHydrationWarning data-testid="live-duration" className={cn('text-sm tabular-nums', className)}>
-      {formatDurationMs(elapsedMs)}
+      {elapsedMs === null ? '—' : formatDurationMs(elapsedMs)}
       {etaLabel && (
         <span className="ml-1 text-xs text-[oklch(0.58_0.010_250)]">({etaLabel})</span>
       )}

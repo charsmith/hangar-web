@@ -749,6 +749,27 @@ describe('listRunsPage taskProgress enrichment', () => {
     })
   })
 
+  it('uses duration only when both timestamps are valid and completion is nonnegative', async () => {
+    const cases = [
+      { id: 'valid', started: '2026-07-11T00:00:00Z', completed: '2026-07-11T00:00:01Z', expected: 1000 },
+      { id: 'offset', started: '2026-07-11T02:00:00+02:00', completed: '2026-07-11T00:00:01Z', expected: 1000 },
+      { id: 'bad-start', started: 'invalid', completed: '2026-07-11T00:00:01Z' },
+      { id: 'bad-completion', started: '2026-07-11T00:00:00Z', completed: 'invalid' },
+      { id: 'negative', started: '2026-07-11T00:00:02Z', completed: '2026-07-11T00:00:01Z' },
+      { id: 'missing', started: '2026-07-11T00:00:00Z', completed: null },
+    ]
+    for (const item of cases) {
+      writeManifest(root, 'timing', item.id, {
+        charter: 'timing', kind: 'chain', run_id: item.id, task: item.id,
+        started: item.started, completed: item.completed, outcome: 'success', steps: [], cost: null,
+      })
+    }
+    const { listRuns } = await data()
+    const runs = entries(listRuns({ charter: 'timing', page_size: 100 }))
+    for (const item of cases) expect(runs.find((run) => run.run_id === item.id)?.durationMs).toBe(item.expected)
+    expect(runs.find((run) => run.run_id === 'valid')?.completed).toBe('2026-07-11T00:00:01Z')
+  })
+
   it('accepts merge_failed outcome and resolves to partial status and result', async () => {
     writeManifest(root, 'states', 'merge-failed', {
       charter: 'states',

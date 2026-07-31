@@ -74,6 +74,17 @@ describe('LiveDurationDisplay', () => {
     expect(updated).not.toBe(initial)
   })
 
+  it.each(['not-a-date', '', '2026-02-30T00:00:00Z'])('renders a safe placeholder for invalid start %s', (startedAt) => {
+    render(<LiveDurationDisplay startedAt={startedAt} remainingMs={Number.NaN} />)
+    expect(document.body.textContent).not.toMatch(/NaN|Infinity|Invalid Date/)
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1])('suppresses invalid ETA value %s', (remainingMs) => {
+    const startedAt = new Date(Date.now() - 1_000).toISOString()
+    render(<LiveDurationDisplay startedAt={startedAt} remainingMs={remainingMs} />)
+    expect(document.body.textContent).not.toMatch(/left|finishing|NaN|Infinity/)
+  })
+
   // L7: clears interval on unmount
   it('clears interval on unmount', () => {
     vi.useFakeTimers()

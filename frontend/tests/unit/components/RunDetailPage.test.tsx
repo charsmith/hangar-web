@@ -612,6 +612,42 @@ describe('redesigned tab structure', () => {
       expect(screen.getByText('1m 35s')).toBeInTheDocument()
     })
 
+    it.each(['starting', 'running'])('active run with invalid start has no live timer or ETA (%s)', async (status) => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, status, team_state: status, started: 'not-a-date', completed: null, durationMs: undefined },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.queryByTestId('live-duration')).not.toBeInTheDocument()
+      expect(document.body.textContent).not.toMatch(/left|finishing|NaN|Invalid Date/)
+      expect(document.body.textContent).toMatch(/Not recorded|—/)
+    })
+
+    it.each(['completed', 'suspended', 'failed', 'killed', 'partial', 'rejected'])(
+      'non-active %s run without valid completion never shows live timer or ETA',
+      async (status) => {
+        hooks.useRunDetail.mockReturnValue({
+          data: { ...run, status, team_state: status, completed: null, durationMs: undefined },
+          isLoading: false,
+        })
+        await renderPage()
+        expect(screen.queryByTestId('live-duration')).not.toBeInTheDocument()
+        expect(document.body.textContent).not.toMatch(/left|finishing|NaN|Invalid Date/)
+        expect(document.body.textContent).toMatch(/Not recorded|—/)
+      },
+    )
+
+    it('shows valid completion independently when start is invalid', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, status: 'completed', started: 'invalid', completed: '2026-07-11T00:05:00Z', durationMs: undefined },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.queryByTestId('live-duration')).not.toBeInTheDocument()
+      expect(document.body.textContent).toContain('2026')
+      expect(document.body.textContent).not.toMatch(/Invalid Date|NaN/)
+    })
+
     // O8: Suspended card renders when run.resumed_at is set
     it('Suspended card renders when run.resumed_at is set', async () => {
       hooks.useRunDetail.mockReturnValue({
