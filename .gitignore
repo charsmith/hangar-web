@@ -40,6 +40,9 @@ Thumbs.db
 # Docker
 *.log
 
+# Local design worksheets
+/docs/
+
 # Playwright
 playwright-report/
 test-results/
