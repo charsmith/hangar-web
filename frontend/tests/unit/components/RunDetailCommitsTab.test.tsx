@@ -1,0 +1,28 @@
+import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const hooks = vi.hoisted(() => ({
+  useRunDetail: vi.fn(), useRunCommits: vi.fn(), useRunInput: vi.fn(), useRunOutput: vi.fn(),
+  useRunSession: vi.fn(), useRunSessionMd: vi.fn(), useRunCharterYaml: vi.fn(), useRunTasks: vi.fn(),
+  useCharterStepStats: vi.fn(), useRunAgents: vi.fn(),
+}))
+vi.mock('@/lib/api', () => hooks)
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams() }))
+vi.mock('next/link', () => ({ default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> }))
+vi.mock('@/components/runs/ComsPlayer', () => ({ ComsPlayer: () => <div /> }))
+vi.mock('@/components/runs/ComsTimeline', () => ({ ComsTimeline: () => <div /> }))
+vi.mock('react-syntax-highlighter', () => ({ Prism: ({ children }: { children: React.ReactNode }) => <pre>{children}</pre> }))
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ oneDark: {} }))
+const run = { charter: 'c', run_id: 'r', kind: 'team', task: 'x', workDir: '/tmp', started: '2026-01-01', completed: null, status: 'running', team_state: 'running', outcome: null, result: 'unknown', members: [], steps: [] }
+const idle = { data: undefined, isLoading: false }
+beforeEach(() => {
+  vi.resetModules(); Object.values(hooks).forEach((h) => h.mockReset())
+  hooks.useRunDetail.mockReturnValue({ data: run, isLoading: false }); hooks.useRunCommits.mockReturnValue({ data: { worktrees: [] }, isLoading: false })
+  hooks.useRunInput.mockReturnValue(idle); hooks.useRunOutput.mockReturnValue(idle); hooks.useRunSession.mockReturnValue({ data: { coms: [] }, isLoading: false }); hooks.useRunSessionMd.mockReturnValue(idle); hooks.useRunCharterYaml.mockReturnValue(idle); hooks.useRunTasks.mockReturnValue(idle); hooks.useCharterStepStats.mockReturnValue({ data: {}, isLoading: false }); hooks.useRunAgents.mockReturnValue({ data: [], isLoading: false })
+})
+async function page() { const Page = (await import('@/app/runs/[charter]/[run_id]/page')).default; const params = { status: 'fulfilled', value: { charter: 'c', run_id: 'r' }, then: () => undefined } as unknown as Promise<{ charter: string; run_id: string }>; render(<Page params={params} />); await screen.findByRole('tab', { name: /overview/i }) }
+describe('run detail commits tab and polling', () => {
+  it('adds a Commits tab while retaining existing tabs and passes active status to the commits hook', async () => { await page(); expect(screen.getByRole('tab', { name: /commits/i })).toBeInTheDocument(); expect(screen.getByRole('tab', { name: /overview/i })).toBeInTheDocument(); expect(hooks.useRunCommits).toHaveBeenCalledWith('c', 'r', true) })
+  it('stops active commits polling after terminal status', async () => { hooks.useRunDetail.mockReturnValue({ data: { ...run, status: 'completed' }, isLoading: false }); await page(); expect(hooks.useRunCommits).toHaveBeenCalledWith('c', 'r', false) })
+  it('falls back to Overview for an invalid tab URL', async () => { vi.doMock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams('tab=not-a-tab') })); await page(); expect(screen.getByRole('tabpanel')).toBeInTheDocument() })
+})

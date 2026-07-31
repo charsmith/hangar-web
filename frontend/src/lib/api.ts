@@ -12,6 +12,7 @@ import type {
 import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
+import type { RunCommits } from './types/commits'
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
 export class ApiError extends Error {
@@ -68,6 +69,9 @@ export function useRunDetail(charter: string, runId: string, config?: SWRConfigu
     shouldRetryOnError: (error: Error) => error instanceof ApiError && error.status === 404,
     ...config,
   })
+}
+export function useRunCommits(charter: string, runId: string, active = false, config?: SWRConfiguration<RunCommits>) {
+  return useSWR<RunCommits>(charter && runId ? `${BASE}/runs/${charter}/${runId}/commits` : null, fetcher, activeConfig(active, config))
 }
 export function useRunInput(
   charter: string,

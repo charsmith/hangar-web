@@ -11,6 +11,7 @@ const hooks = vi.hoisted(() => ({
   useRunCharterYaml: vi.fn(),
   useRunTasks: vi.fn(),
   useCharterStepStats: vi.fn(),
+  useRunCommits: vi.fn(),
 }))
 
 const nav = vi.hoisted(() => ({
@@ -77,6 +78,7 @@ beforeEach(() => {
   hooks.useRunCharterYaml.mockReturnValue({ data: undefined, isLoading: false })
   hooks.useRunTasks.mockReturnValue({ data: undefined, isLoading: false })
   hooks.useCharterStepStats.mockReturnValue({ data: {}, isLoading: false })
+  hooks.useRunCommits.mockReturnValue({ data: { worktrees: [] }, isLoading: false })
 })
 
 async function renderPage() {

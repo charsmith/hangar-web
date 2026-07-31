@@ -31,6 +31,7 @@ Three directories are configured via environment variables:
 | `AGENT_TEAMS_DIR` | `/data/agent-teams` | Run directories (`{charter}/{run_id}/manifest.json`, `input.md`, `output.md`) |
 | `CHARTERS_DIR` | `/data/charters` | Charter YAML files (`{name}.yaml`) |
 | `AGENTS_DIR` | `/data/agents` | Agent definition markdown files (`{name}.md`) |
+| `HANGAR_TRUSTED_REPO_ROOTS` | `/data` | Colon-separated absolute repository roots allowed for live Git commit inspection |
 
 All filesystem reads are in `frontend/src/lib/data/` and marked `'server-only'` — they run only in API routes and Server Components, never in the browser.
 

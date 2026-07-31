@@ -8,6 +8,7 @@ import { LiveRelativeTime } from '@/components/ui/LiveRelativeTime'
 import * as Tabs from '@radix-ui/react-tabs'
 import {
   useRunDetail,
+  useRunCommits,
   useRunInput,
   useRunOutput,
   useRunSession,
@@ -36,6 +37,7 @@ import { ChainSteps } from '@/components/runs/ChainSteps'
 import { AgentChatTabs } from '@/components/runs/AgentChatTabs'
 import type { RunDetail, TeamRunDetail, SessionData, ComsEvent } from '@/lib/types/run'
 import type { TaskLedger, CharterStats } from '@/lib/types/task'
+import { CommitsViewer } from '@/components/runs/CommitsViewer'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
@@ -561,6 +563,7 @@ const TAB_STYLES = `
 
 const VALID_TABS = [
   'overview',
+  'commits',
   'task',
   'input',
   'output',
@@ -581,6 +584,7 @@ function RunDetailPageInner({ params }: PageProps) {
   const detailState = useRunDetail(charter, run_id)
   const { data: run, isLoading, error } = detailState
   const active = run?.status === 'starting' || run?.status === 'running'
+  const commitsState = useRunCommits(charter, run_id, active)
   const sessionState = useRunSession(charter, run_id, active)
   const blackboardState = useRunSessionMd(charter, run_id, 'blackboard', active)
   const infoState = useRunSessionMd(charter, run_id, 'info', active)
@@ -597,6 +601,7 @@ function RunDetailPageInner({ params }: PageProps) {
 
   const visibleTabs: Array<{ value: Tab; label: string }> = [
     { value: 'overview', label: 'Overview' },
+    { value: 'commits', label: 'Commits' },
     { value: 'task', label: 'Task' },
     { value: 'input', label: 'Input' },
     { value: 'output', label: 'Output' },
@@ -704,6 +709,9 @@ function RunDetailPageInner({ params }: PageProps) {
           ) : (
             <div className="mt-4 text-sm">Run not found.</div>
           )}
+        </Tabs.Content>
+        <Tabs.Content value="commits">
+          <CommitsViewer worktrees={commitsState.data?.worktrees ?? []} isLoading={commitsState.isLoading} error={commitsState.error} isValidating={commitsState.isValidating} />
         </Tabs.Content>
         <Tabs.Content value="task">
           {isLoading ? (

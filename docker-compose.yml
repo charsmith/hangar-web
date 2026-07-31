@@ -9,6 +9,7 @@ services:
       - AGENT_TEAMS_DIR=/data/agent-teams
       - CHARTERS_DIR=/data/charters
       - AGENTS_DIR=/data/agents
+      - HANGAR_TRUSTED_REPO_ROOTS=${HANGAR_TRUSTED_REPO_ROOTS:-/data}
       - HANGAR_DIR=/data/hangar
       - PI_AGENTS_REPO_DIR=/data/pi_agents
       - TZ=${TZ:-America/New_York}
