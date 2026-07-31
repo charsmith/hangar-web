@@ -164,6 +164,10 @@ Server components call data functions directly (where used).
 
 ---
 
+## Charter cleanup authorization
+
+Charter deletion is an explicitly authorized filesystem and Git mutation. `DELETE /api/v0/charters/[name]/runs` is the only cleanup endpoint and requires a fresh preview plus explicit confirmation. `DELETE /api/v0/charters/[name]` is not authorized and returns `405 Allow: GET`. Cleanup may commit removals in configured repositories and delete the selected run-artifact directory; partial failures are reported per repository. Deployments should restrict access to trusted operators and maintain repository/filesystem backups.
+
 ## Adding Features
 
 Follow this pattern for any new data-backed feature:

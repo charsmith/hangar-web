@@ -218,7 +218,9 @@ export default function RunsPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {run.cost != null ? (
+                        {run.liveCost != null ? (
+                          <CostDisplay cost={run.liveCost} live />
+                        ) : run.cost != null ? (
                           <CostDisplay cost={run.cost} />
                         ) : (
                           <span className="text-[oklch(0.40_0.010_250)]">—</span>

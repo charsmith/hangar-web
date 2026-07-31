@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getRun } from '@/lib/data/runs'
+import { validatePathParams } from '@/lib/api/pathParams'
 
 export const dynamic = 'force-dynamic'
 
@@ -9,6 +10,7 @@ export function GET(
 ) {
   return params.then(({ charter, run_id }) => {
     try {
+      if (!validatePathParams([charter, run_id])) return NextResponse.json({ error: 'Invalid path parameters' }, { status: 400 })
       const run = getRun(charter, run_id)
       if (!run) {
         return NextResponse.json({ error: 'Run not found' }, { status: 404 })

@@ -129,7 +129,10 @@ function orderedFiles(dir: string): string[] {
     return []
   }
   return files
-    .filter((file) => /\.ya?ml$/.test(file) && !file.includes('.bak.'))
+    .filter((file) => {
+      if (!/^-?[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/.test(file) || file.includes('.bak.')) return false
+      try { return !fs.lstatSync(path.join(dir, file)).isSymbolicLink() } catch { return false }
+    })
     .sort((a, b) => {
       const an = a.replace(/\.ya?ml$/, ''),
         bn = b.replace(/\.ya?ml$/, '')

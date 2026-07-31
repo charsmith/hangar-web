@@ -61,4 +61,20 @@ describe('typed SWR API polling contracts', () => {
     api.useCharters({ page: 3, page_size: 100 })
     expect(useSWR.mock.calls.at(-1)?.[0]).toContain('page=3&page_size=100')
   })
+
+  it('preserves every run filter in the stable SWR key and polls only when returned runs are active', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRuns({ page: 2, page_size: 25, charter: 'c', search: 'needle', status: 'running' })
+    const [key, , config] = useSWR.mock.calls.at(-1)!
+    expect(key).toContain('page=2'); expect(key).toContain('page_size=25')
+    expect(key).toContain('charter=c'); expect(key).toContain('search=needle'); expect(key).toContain('status=running')
+    expect((config as { refreshInterval?: (data?: unknown) => number }).refreshInterval?.({ items: [{ status: 'running' }] })).toBe(5000)
+    expect((config as { refreshInterval?: (data?: unknown) => number }).refreshInterval?.({ items: [{ status: 'completed' }] })).toBe(0)
+  })
+
+  it('retains pagination parameters for an empty page instead of changing the key', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRuns({ page: 9, page_size: 10, charter: 'c', search: 'x', status: 'completed' })
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/runs?page=9&page_size=10&charter=c&search=x&status=completed')
+  })
 })

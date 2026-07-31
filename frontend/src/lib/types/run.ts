@@ -158,6 +158,8 @@ interface DerivedRunBase {
   status: DisplayStatus
   result: RunResult
   cost: number | null
+  /** Aggregate cost observed in the latest snapshot for an active team. */
+  liveCost?: number
   durationMs?: number
   targetDir?: string
 }

@@ -1,7 +1,8 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
-import { format, subDays, startOfDay, parseISO, isValid } from 'date-fns'
+import { parseISO, isValid } from 'date-fns'
+import { resolveRunDir } from './pathSafety'
 import { normalizeModelName } from '../utils/normalizeModel'
 import { getTeamsDir, readRunManifest } from './runs'
 import type { AgentUsage, ModelCostByDayEntry, ModelStats, ModelUsageStat } from '../types/run'
@@ -56,13 +57,15 @@ interface ModelBucket {
 export function getModelStats(): ModelStats {
   const teamsDir = getTeamsDir()
   const now = new Date()
-  const cutoff30 = startOfDay(subDays(now, 30))
-  const cutoff14 = startOfDay(subDays(now, 14))
+  const utcMidnight = (date: Date): Date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
+  const utcDate = (date: Date): string => date.toISOString().slice(0, 10)
+  const cutoff30 = new Date(utcMidnight(now).getTime() - 30 * 86400000)
+  const cutoff14 = new Date(utcMidnight(now).getTime() - 13 * 86400000)
 
   // Initialize 14-entry dayMap: date → model → accumulated cost
   const dayMap = new Map<string, Map<string, number>>()
   for (let i = 13; i >= 0; i--) {
-    const date = format(startOfDay(subDays(now, i)), 'yyyy-MM-dd')
+    const date = utcDate(new Date(utcMidnight(now).getTime() - i * 86400000))
     dayMap.set(date, new Map())
   }
 
@@ -118,16 +121,17 @@ export function getModelStats(): ModelStats {
     }
 
     for (const runName of runNames) {
-      const runDir = path.join(charterDir, runName)
+      let runDir: string
+      try { runDir = resolveRunDir(teamsDir, charterName, runName) } catch { continue }
       const manifest = readRunManifest(runDir)
-      if (!manifest) continue
+      if (!manifest || manifest.charter !== charterName || manifest.run_id !== runName) continue
 
       const startDate = parseISO(manifest.started)
       if (!isValid(startDate)) continue
 
       const inWindow30 = startDate >= cutoff30
       const inWindow14 = startDate >= cutoff14
-      const dateStr = format(startOfDay(startDate), 'yyyy-MM-dd')
+      const dateStr = utcDate(startDate)
 
       if (manifest.kind === 'team') {
         for (const entry of manifest.usage?.per_agent ?? []) {

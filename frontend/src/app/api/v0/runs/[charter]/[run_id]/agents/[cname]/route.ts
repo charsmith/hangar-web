@@ -1,3 +1,4 @@
+import { validatePathParams } from '@/lib/api/pathParams'
 import { NextResponse } from 'next/server'
 import { getAgentSession } from '@/lib/data/sessions'
 
@@ -8,6 +9,7 @@ export async function GET(
   { params }: { params: Promise<{ charter: string; run_id: string; cname: string }> }
 ): Promise<NextResponse> {
   const { charter, run_id, cname } = await params
+  if (!validatePathParams([charter, run_id, cname])) return NextResponse.json({ error: "Invalid path parameters" }, { status: 400 })
   try {
     const agent = getAgentSession(charter, run_id, cname, 5000)
     if (!agent) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })

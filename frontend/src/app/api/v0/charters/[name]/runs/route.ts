@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { executeCleanup } from '@/lib/data/cleanup'
+import { validatePathParams } from '@/lib/api/pathParams'
 export const dynamic = 'force-dynamic'
 function safeName(name: string): boolean {
   return (
@@ -35,7 +36,7 @@ export async function DELETE(
   { params }: { params: Promise<{ name: string }> }
 ): Promise<NextResponse> {
   const { name } = await params
-  if (!safeName(name)) return NextResponse.json({ error: 'Invalid charter name' }, { status: 400 })
+  if (!safeName(name) || !validatePathParams([name])) return NextResponse.json({ error: 'Invalid charter name' }, { status: 400 })
   let body: unknown
   try {
     body = await request.json()
