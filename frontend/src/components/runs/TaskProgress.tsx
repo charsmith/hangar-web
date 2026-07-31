@@ -6,6 +6,7 @@ import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import { computeInterpolatedPercent, getPredictedMs } from '@/lib/utils/interpolatedProgress'
 import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
 import { normalizeStepLabel } from '@/lib/utils/normalizeStepLabel'
+import { isValidTimestamp } from '@/lib/utils/runTiming'
 
 export interface TaskProgressProps {
   tasks: TaskSubtask[]
@@ -15,6 +16,8 @@ export interface TaskProgressProps {
   runStarted: string
   /** Median total run duration for this charter — used as fallback ETA before any steps complete */
   runMedianMs?: number | null
+  /** Whether the owning run is currently eligible for live ETA/progress behavior. */
+  showLiveEta?: boolean
 }
 
 function computeElapsed(startedAt: string): string {
@@ -61,7 +64,8 @@ function formatDuration(ms: number): string {
   return `${s}s`
 }
 
-export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs }: TaskProgressProps) {
+export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs, showLiveEta = true }: TaskProgressProps) {
+  const liveEnabled = showLiveEta && isValidTimestamp(runStarted)
   const subtasks = [...tasks].sort((a, b) =>
     a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' })
   )
@@ -70,7 +74,9 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
   const doneLogical = chains.filter((c) => logicalStatus(c) === 'done').length
   const staticPct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
-  const eta = computeETA({ subtasks, stepStats, assigneeStats, runMedianMs, runStarted })
+  const eta = liveEnabled
+    ? computeETA({ subtasks, stepStats, assigneeStats, runMedianMs, runStarted })
+    : { medianTotalMs: 0, paceMultiplier: 1, remainingMs: 0, hasData: false }
 
   // Derive the currently-running subtask from chains
   const runningChain = chains.find((c) => logicalStatus(c) === 'running')
@@ -81,9 +87,9 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
   // Compute startedAtMs and predictedMs in the render body so they're available
   // both for the effect deps and for deriving displayPct without synchronous setState.
   const startedAtMs = (() => {
-    if (!runningSubtask?.started_at) return null
+    if (!liveEnabled || !runningSubtask?.started_at || !isValidTimestamp(runningSubtask.started_at)) return null
     const ms = Date.parse(runningSubtask.started_at)
-    return isNaN(ms) ? null : ms
+    return Number.isFinite(ms) ? ms : null
   })()
 
   const predictedMs =
@@ -96,13 +102,13 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
   const [elapsedMs, setElapsedMs] = useState<number | null>(null)
 
   useEffect(() => {
-    if (startedAtMs === null || predictedMs === null || totalLogical === 0) return
+    if (!liveEnabled || startedAtMs === null || predictedMs === null || totalLogical === 0) return
 
     const tick = () => setElapsedMs(Date.now() - startedAtMs)
     tick() // seed immediately (called through the callback — not a direct setState)
     const id = setInterval(tick, 1_000)
     return () => clearInterval(id)
-  }, [startedAtMs, predictedMs, totalLogical])
+  }, [liveEnabled, startedAtMs, predictedMs, totalLogical])
 
   // Derive displayPct — pure computation, no extra state
   const displayPct =
@@ -143,9 +149,11 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
             const stat = stepStats[normalizeStepLabel(subtask.step)]
             let durationMs: number | null = null
             let isSlow = false
-            if (subtask.status === 'done' && subtask.started_at && subtask.completed_at) {
+            if ((subtask.status === 'done' || !liveEnabled) && subtask.started_at && subtask.completed_at) {
               durationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
-              if (stat && durationMs > stat.medianMs * 1.5) isSlow = true
+              if (!isValidTimestamp(subtask.started_at) || !isValidTimestamp(subtask.completed_at) || !Number.isFinite(durationMs) || durationMs < 0) {
+                durationMs = null
+              } else if (stat && durationMs > stat.medianMs * 1.5) isSlow = true
             }
 
             return (
@@ -156,7 +164,7 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
                 }`}
               >
                 {/* Pulsing fill for running step row */}
-                {subtask.status === 'running' && subtask.started_at && (() => {
+                {liveEnabled && subtask.status === 'running' && subtask.started_at && (() => {
                   const startMs = Date.parse(subtask.started_at)
                   if (isNaN(startMs)) return null
                   const pMs = getPredictedMs(subtask.step, stepStats)
@@ -193,7 +201,7 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
                     {formatDuration(durationMs)}
                   </span>
                 )}
-                {subtask.status === 'running' && subtask.started_at && (
+                {liveEnabled && subtask.status === 'running' && subtask.started_at && isValidTimestamp(subtask.started_at) && (
                   <ElapsedDisplay startedAt={subtask.started_at} />
                 )}
 

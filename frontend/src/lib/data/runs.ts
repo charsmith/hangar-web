@@ -5,6 +5,7 @@ import { parseISO } from 'date-fns'
 import { resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
+import { isValidTimestamp } from '../utils/runTiming'
 import { computeTaskProgress } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
 import { resolveActualRunTiming } from '../utils/runTiming'
@@ -699,7 +700,7 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
     const ledger = getRunTaskLedger(charter, runName)
     if (!ledger) continue
     for (const subtask of ledger.subtasks) {
-      if (subtask.status === 'done' && subtask.started_at && subtask.completed_at) {
+      if (subtask.status === 'done' && isValidTimestamp(subtask.started_at) && isValidTimestamp(subtask.completed_at)) {
         const durationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
         if (!Number.isFinite(durationMs) || durationMs < 0) continue
         const normalizedStep = normalizeStepLabel(subtask.step)
@@ -735,9 +736,9 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
     try { runDir = resolveRunDir(getTeamsDir(), charter, runName) } catch (error) { if (error instanceof PathSafetyError) continue; continue }
     const manifest = readRunManifest(runDir)
     if (manifest?.charter !== charter || manifest?.completed === undefined || manifest.started === undefined) continue
-    if (manifest.completed && manifest.started) {
+    if (isValidTimestamp(manifest.completed) && isValidTimestamp(manifest.started)) {
       const ms = Date.parse(manifest.completed) - Date.parse(manifest.started)
-      if (ms > 0) runDurations.push(ms)
+      if (Number.isFinite(ms) && ms >= 0) runDurations.push(ms)
     }
   }
   runDurations.sort((a, b) => a - b)

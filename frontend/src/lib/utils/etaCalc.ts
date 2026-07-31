@@ -1,5 +1,6 @@
 import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
 import { normalizeStepLabel } from './normalizeStepLabel'
+import { isValidTimestamp } from './runTiming'
 
 export interface ETAInput {
   subtasks: TaskSubtask[]
@@ -29,13 +30,15 @@ export interface ETAResult {
 export function computeETA(input: ETAInput): ETAResult {
   const { subtasks, stepStats } = input
 
-  const timedCompleted = subtasks.filter(
-    (s) => s.status === 'done' && s.started_at && s.completed_at
-  )
+  const timedCompleted = subtasks.filter((s) => {
+    if (s.status !== 'done' || !isValidTimestamp(s.started_at) || !isValidTimestamp(s.completed_at)) return false
+    const duration = Date.parse(s.completed_at) - Date.parse(s.started_at)
+    return Number.isFinite(duration) && duration >= 0
+  })
 
   if (timedCompleted.length === 0) {
     // Fall back to overall charter run median when no step-level data is available yet
-    if (input.runMedianMs && input.runStarted) {
+    if (input.runMedianMs && Number.isFinite(input.runMedianMs) && input.runMedianMs >= 0 && isValidTimestamp(input.runStarted)) {
       const elapsedMs = Date.now() - Date.parse(input.runStarted)
       const remainingMs = Math.max(0, input.runMedianMs - elapsedMs)
       return { medianTotalMs: input.runMedianMs, paceMultiplier: 1, remainingMs, hasData: true }
@@ -47,9 +50,10 @@ export function computeETA(input: ETAInput): ETAResult {
   const paceFactors: number[] = []
   for (const s of timedCompleted) {
     const stat = stepStats[normalizeStepLabel(s.step)]
-    if (!stat || stat.medianMs === 0) continue
+    if (!stat || !Number.isFinite(stat.medianMs) || stat.medianMs <= 0) continue
     const actual = Date.parse(s.completed_at!) - Date.parse(s.started_at!)
-    paceFactors.push(actual / stat.medianMs)
+    const factor = actual / stat.medianMs
+    if (Number.isFinite(factor) && factor >= 0) paceFactors.push(factor)
   }
 
   // hasData: requires at least one completed timed subtask with matching step stats
@@ -63,18 +67,22 @@ export function computeETA(input: ETAInput): ETAResult {
   const remaining = subtasks.filter((s) => s.status === 'pending' || s.status === 'running')
   const remainingMs = remaining.reduce((sum, s) => {
     const normalizedStep = normalizeStepLabel(s.step)
-    const statMs = stepStats[normalizedStep]?.medianMs
-      ?? input.assigneeStats?.[s.assignee]?.medianMs
-      ?? 0
+    const stepMs = stepStats[normalizedStep]?.medianMs
+    const assigneeMs = input.assigneeStats?.[s.assignee]?.medianMs
+    const statMs = (stepMs !== undefined && Number.isFinite(stepMs) && stepMs >= 0)
+      ? stepMs
+      : (assigneeMs !== undefined && Number.isFinite(assigneeMs) && assigneeMs >= 0 ? assigneeMs : 0)
     return sum + (statMs * paceMultiplier)
   }, 0)
 
   // Historical median total = sum of all step medians
   const medianTotalMs = subtasks.reduce((sum, s) => {
     const normalizedStep = normalizeStepLabel(s.step)
-    const ms = stepStats[normalizedStep]?.medianMs
-      ?? input.assigneeStats?.[s.assignee]?.medianMs
-      ?? 0
+    const stepMs = stepStats[normalizedStep]?.medianMs
+    const assigneeMs = input.assigneeStats?.[s.assignee]?.medianMs
+    const ms = (stepMs !== undefined && Number.isFinite(stepMs) && stepMs >= 0)
+      ? stepMs
+      : (assigneeMs !== undefined && Number.isFinite(assigneeMs) && assigneeMs >= 0 ? assigneeMs : 0)
     return sum + ms
   }, 0)
 

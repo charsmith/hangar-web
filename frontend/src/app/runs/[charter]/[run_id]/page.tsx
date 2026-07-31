@@ -47,9 +47,10 @@ interface OverviewTabProps {
   run: RunDetail
   tasksState: ResourceState<TaskLedger>
   stepStatsState: ResourceState<CharterStats>
+  showLiveEta: boolean
 }
 
-function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
+function OverviewTab({ run, tasksState, stepStatsState, showLiveEta }: OverviewTabProps) {
   const isActive = run.status === 'starting' || run.status === 'running'
   const hasValidStart = isValidTimestamp(run.started)
   const hasValidCompletion = isValidTimestamp(run.completed)
@@ -63,7 +64,7 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
 
   // ETA computation (only for running runs with full data)
   let etaRemainingMs: number | null | undefined = undefined
-  if (isActive && !hasValidCompletion && hasValidStart && tasksState.data && stepStatsState.data) {
+  if (showLiveEta && tasksState.data && stepStatsState.data) {
     const result = computeETA({
       subtasks: tasksState.data.subtasks,
       stepStats: stepStatsState.data.stepStats,
@@ -98,7 +99,7 @@ function OverviewTab({ run, tasksState, stepStatsState }: OverviewTabProps) {
           },
           {
             label: 'Duration',
-            value: isActive && !hasValidCompletion && hasValidStart
+            value: showLiveEta
               ? <LiveDurationDisplay startedAt={run.started} remainingMs={etaRemainingMs} />
               : <DurationDisplay durationMs={run.durationMs} />,
           },
@@ -690,7 +691,16 @@ function RunDetailPageInner({ params }: PageProps) {
               Failed to load run. Try again.
             </div>
           ) : run ? (
-            <OverviewTab run={run} tasksState={tasksState} stepStatsState={stepStatsState} />
+            <OverviewTab
+              run={run}
+              tasksState={tasksState}
+              stepStatsState={stepStatsState}
+              showLiveEta={
+                (run.status === 'starting' || run.status === 'running') &&
+                isValidTimestamp(run.started) &&
+                !isValidTimestamp(run.completed)
+              }
+            />
           ) : (
             <div className="mt-4 text-sm">Run not found.</div>
           )}
@@ -745,6 +755,12 @@ function RunDetailPageInner({ params }: PageProps) {
                   assigneeStats={stepStatsState.data.assigneeStats}
                   runStarted={run?.started ?? ''}
                   runMedianMs={stepStatsState.data.runMedianMs}
+                  showLiveEta={
+                    !!run &&
+                    (run.status === 'starting' || run.status === 'running') &&
+                    isValidTimestamp(run.started) &&
+                    !isValidTimestamp(run.completed)
+                  }
                 />
               </div>
             ) : (

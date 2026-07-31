@@ -31,6 +31,21 @@ function makeSubtask(overrides: Partial<TaskSubtask>): TaskSubtask {
 // ─── tests ──────────────────────────────────────────────────────────────────
 
 describe('computeETA', () => {
+  it.each([
+    ['not-a-date', '2026-01-01T00:01:00Z'],
+    ['2026-01-01T00:00:00Z', 'not-a-date'],
+    ['2026-01-01T00:02:00Z', '2026-01-01T00:01:00Z'],
+  ])('ignores malformed or reversed completed timing and returns finite fallback output', (started_at, completed_at) => {
+    const result = computeETA({
+      subtasks: [makeSubtask({ status: 'done', step: 'plan', started_at, completed_at })],
+      stepStats: { plan: makeStat(60_000) },
+    })
+    expect(result.hasData).toBe(false)
+    expect(Number.isFinite(result.medianTotalMs)).toBe(true)
+    expect(Number.isFinite(result.paceMultiplier)).toBe(true)
+    expect(Number.isFinite(result.remainingMs)).toBe(true)
+  })
+
   it('hasData=false when no completed subtasks have timing', () => {
     const input: ETAInput = {
       subtasks: [

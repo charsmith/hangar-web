@@ -494,6 +494,40 @@ describe('TaskProgress — within-step interpolation', () => {
   })
 })
 
+// ─── Live ETA lifecycle gating ───────────────────────────────────────────────
+
+describe('TaskProgress — live ETA lifecycle gating', () => {
+  it('shows ETA and pace for an active run when showLiveEta is true', () => {
+    mockComputeETA.mockReturnValue({ medianTotalMs: 300_000, paceMultiplier: 1.2, remainingMs: 120_000, hasData: true })
+    render(<TaskProgress tasks={[makeSubtask({ status: 'pending' })]} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} showLiveEta />)
+    expect(screen.getByText(/remaining/i)).toBeInTheDocument()
+    expect(screen.getByText(/pace/i)).toBeInTheDocument()
+    expect(mockComputeETA).toHaveBeenCalled()
+  })
+
+  it('does not call computeETA or render ETA when showLiveEta is false', () => {
+    mockComputeETA.mockReturnValue({ medianTotalMs: 300_000, paceMultiplier: 1.2, remainingMs: 120_000, hasData: true })
+    render(<TaskProgress tasks={[makeSubtask({ status: 'pending' })]} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} showLiveEta={false} />)
+    expect(mockComputeETA).not.toHaveBeenCalled()
+    expect(screen.queryByText(/remaining/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/pace/i)).not.toBeInTheDocument()
+  })
+
+  it('does not interpolate or show a live elapsed display when live ETA is disabled', () => {
+    vi.useFakeTimers()
+    const startedAt = new Date(Date.now()).toISOString()
+    render(<TaskProgress tasks={[makeSubtask({ status: 'running', step: 'plan', started_at: startedAt })]} stepStats={{ plan: makeStatForTaskProgress(60_000) }} runStarted={RUN_STARTED} showLiveEta={false} />)
+    const before = Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))
+    act(() => { vi.advanceTimersByTime(5_000) })
+    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(before)
+    expect(screen.queryByText(/\d+m|\d+s/i)).not.toBeInTheDocument()
+  })
+})
+
+function makeStatForTaskProgress(medianMs: number) {
+  return { samples: [], medianMs, p75Ms: medianMs, slowThresholdMs: medianMs * 1.5 }
+}
+
 // ─── Assignee fallback ETA ─────────────────────────────────────────────────
 
 describe('TaskProgress — assignee fallback ETA', () => {

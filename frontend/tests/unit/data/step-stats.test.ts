@@ -66,6 +66,19 @@ describe('getCharterStepStats', () => {
     expect(getCharterStepStats('my-charter').stepStats).toEqual({})
   })
 
+  it('excludes active, malformed, and reversed samples while retaining valid completed samples', async () => {
+    const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+    writeLedger(root, 'my-charter', 'valid', { task: 't', subtasks: [{ id: 'valid', step: 'plan', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 10_000).toISOString() }] })
+    writeLedger(root, 'my-charter', 'active', { task: 't', subtasks: [{ id: 'active', step: 'plan', status: 'running', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 10_000).toISOString() }] })
+    writeLedger(root, 'my-charter', 'malformed', { task: 't', subtasks: [{ id: 'bad', step: 'plan', status: 'done', started_at: 'bad', completed_at: new Date(BASE + 10_000).toISOString() }] })
+    writeLedger(root, 'my-charter', 'reversed', { task: 't', subtasks: [{ id: 'reverse', step: 'plan', status: 'done', started_at: new Date(BASE + 20_000).toISOString(), completed_at: new Date(BASE + 10_000).toISOString() }] })
+    const { getCharterStepStats } = await data()
+    const stats = getCharterStepStats('my-charter').stepStats
+    expect(stats.plan.samples).toHaveLength(1)
+    expect(stats.plan.samples[0].durationMs).toBe(10_000)
+    expect(stats.plan.medianMs).toBe(10_000)
+  })
+
   it('computes correct medianMs for single done subtask', async () => {
     // duration = 10 000 ms → medianMs=10000, p75Ms=10000, slowThresholdMs=20000
     const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()

@@ -637,6 +637,30 @@ describe('redesigned tab structure', () => {
       },
     )
 
+    it('suppresses live elapsed output when an active run already has a valid completion', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, status: 'running', team_state: 'running', completed: '2026-07-11T00:05:00Z', durationMs: 300_000 },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.queryByTestId('live-duration')).not.toBeInTheDocument()
+      expect(screen.getByText('5m')).toBeInTheDocument()
+    })
+
+    it('shows a recorded nonnegative duration for a terminal run even when stale task status is running', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, status: 'completed', team_state: 'completed', completed: '2026-07-11T00:05:00Z', durationMs: 300_000 },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({
+        data: { task: 'task', subtasks: makeSubtasks().map((task) => ({ ...task, status: 'running' })) },
+        isLoading: false,
+      })
+      await renderPage()
+      expect(screen.queryByTestId('live-duration')).not.toBeInTheDocument()
+      expect(screen.getByText('5m')).toBeInTheDocument()
+    })
+
     it('shows valid completion independently when start is invalid', async () => {
       hooks.useRunDetail.mockReturnValue({
         data: { ...run, status: 'completed', started: 'invalid', completed: '2026-07-11T00:05:00Z', durationMs: undefined },
