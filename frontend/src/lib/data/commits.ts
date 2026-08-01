@@ -1,77 +1,69 @@
 import 'server-only'
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
 import { getTeamsDir } from './runs'
 import { resolveRunDir, assertSafeComponent } from './pathSafety'
-import type { CommitProvenance, CommitRecord, ChangeRecord, CommitState, WorktreeCommits, RunCommits } from '../types/commits'
+import { exactHash, runGit, trustedRepoPath, cleanGitText } from './gitInspection'
+import type { CommitProvenance, CommitRecord, CommitContext, ChangeRecord, CommitState, WorktreeCommits, RunCommits, CommitListOptions, FlattenedCommit, PathDiagnostics, SafePathValue } from '../types/commits'
 export type { CommitProvenance, CommitRecord, ChangeRecord, CommitState, WorktreeCommits, RunCommits } from '../types/commits'
 interface RecordValue { [key: string]: unknown }
 const isRecord = (v: unknown): v is RecordValue => typeof v === 'object' && v !== null && !Array.isArray(v)
-function validHash(v: unknown): v is string { return typeof v === 'string' && /^[0-9a-f]{40,64}$/i.test(v) }
-function normalizeCommit(v: unknown, provenance: CommitProvenance): CommitRecord | null {
-  if (!isRecord(v) || !validHash(v.hash) || typeof v.subject !== 'string') return null
-  return { hash: v.hash, subject: v.subject, provenance }
+function normalizeChange(v: unknown): ChangeRecord | null { return isRecord(v) && typeof v.path === 'string' && typeof v.status === 'string' ? { path: cleanGitText(v.path, 4096), status: cleanGitText(v.status, 20) } : null }
+function normalizeCommit(v: unknown, provenance: CommitProvenance, source: 'delivered' | 'branch'): { hash: string; subject: string; provenance: CommitProvenance; source: 'delivered' | 'branch' } | null {
+  if (!isRecord(v) || !exactHash(v.hash) || typeof v.subject !== 'string') return null
+  return { hash: v.hash, subject: cleanGitText(v.subject, 4096), provenance, source }
 }
-function trustedWorktree(value: string): string | null {
-  if (!path.isAbsolute(value)) return null
-  const roots = (process.env.HANGAR_TRUSTED_REPO_ROOTS ?? '').split(path.delimiter).filter(Boolean)
-  if (!roots.length) return null
-  let real: string
-  try { real = fs.realpathSync(value); if (!fs.statSync(real).isDirectory()) return null } catch { return null }
-  if (!roots.some((root) => { try { const r = fs.realpathSync(root); const rel = path.relative(r, real); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)) } catch { return false } })) return null
-  // Return the caller's absolute path after validating its resolved target. This preserves
-  // the configured worktree spelling while retaining symlink/root checks above.
-  return path.resolve(value)
+function safeValue(value: unknown): SafePathValue {
+  if (typeof value !== 'string') return { value: null, reason: value === undefined ? 'missing' : 'invalid' }
+  if (!value) return { value: null, reason: 'empty' }
+  if (!path.isAbsolute(value)) return { value: null, reason: 'relative' }
+  return { value, ...(trustedRepoPath(value).value === null ? { reason: trustedRepoPath(value).reason ?? 'untrusted' } : {}) }
 }
-function normalizeChange(value: unknown): ChangeRecord | null { return isRecord(value) && typeof value.path === 'string' && typeof value.status === 'string' ? { path: value.path, status: value.status } : null }
-function optionalString(value: RecordValue, key: string): string | undefined {
-  return typeof value[key] === 'string' ? value[key] : undefined
+function pathInfo(entry: RecordValue): { path: string | null; worktreePath: string | null; repoDir: string | null; pathDiagnostics: PathDiagnostics; inspectPath: string | null } {
+  const worktreePresent = Object.prototype.hasOwnProperty.call(entry, 'worktreePath')
+  const worktreePath = typeof entry.worktreePath === 'string' && entry.worktreePath ? entry.worktreePath : null
+  const legacyPath = typeof entry.path === 'string' && entry.path ? entry.path : null
+  const repoDir = typeof entry.repoDir === 'string' && entry.repoDir ? entry.repoDir : null
+  const chosen = worktreePresent ? worktreePath : legacyPath
+  const diagnostics: PathDiagnostics = { path: safeValue(entry.path), worktreePath: safeValue(entry.worktreePath), repoDir: safeValue(entry.repoDir) }
+  return { path: chosen, worktreePath, repoDir, pathDiagnostics: diagnostics, inspectPath: trustedRepoPath(chosen).value }
 }
-function optionalRecord(value: RecordValue, key: string): Record<string, unknown> | undefined {
-  return isRecord(value[key]) ? value[key] : undefined
+function persistedCommits(entry: RecordValue): { commits: CommitRecord[]; degraded: boolean; changes: ChangeRecord[] } {
+  const values: Array<{ value: unknown; provenance: CommitProvenance; source: 'delivered' | 'branch' }> = []
+  const delivered = Array.isArray(entry.deliveredCommits) ? entry.deliveredCommits : []
+  const branch = Array.isArray(entry.commits) ? entry.commits : []
+  values.push(...delivered.map((value) => ({ value, provenance: 'merged' as const, source: 'delivered' as const })))
+  values.push(...branch.map((value) => ({ value, provenance: 'branch' as const, source: 'branch' as const })))
+  const degraded = values.some((item) => normalizeCommit(item.value, item.provenance, item.source) === null)
+  const byHash = new Map<string, { subject: string; contexts: CommitContext[]; provenance: CommitProvenance; hash: string }>()
+  for (const item of values) {
+    const normalized = normalizeCommit(item.value, item.provenance, item.source)
+    if (!normalized) continue
+    const key = normalized.hash.toLowerCase()
+    const existing = byHash.get(key)
+    const context = { source: normalized.source, provenance: normalized.provenance }
+    if (existing) { if (!existing.contexts.some((c) => c.source === context.source && c.provenance === context.provenance)) existing.contexts.push(context); continue }
+    byHash.set(key, { hash: normalized.hash, subject: normalized.subject, provenance: normalized.provenance, contexts: [context] })
+  }
+  const changes = Array.isArray(entry.changes) ? entry.changes.map(normalizeChange).filter((v): v is ChangeRecord => v !== null) : []
+  return { commits: [...byHash.values()], degraded, changes }
 }
-function persistedWorktree(value: RecordValue): { commits: CommitRecord[]; degraded: boolean; changes: ChangeRecord[] } {
-  const delivered = Array.isArray(value.deliveredCommits) ? value.deliveredCommits : []
-  const branch = Array.isArray(value.commits) ? value.commits : []
-  const all = [...delivered.map((v) => normalizeCommit(v, 'merged')), ...branch.map((v) => normalizeCommit(v, 'branch'))]
-  return { commits: all.filter((v): v is CommitRecord => v !== null), degraded: all.some((v) => v === null), changes: Array.isArray(value.changes) ? value.changes.map(normalizeChange).filter((v): v is ChangeRecord => v !== null) : [] }
+function parseStatus(output: string): ChangeRecord[] {
+  const records = output.includes('\0') ? output.split('\0').filter(Boolean) : output.split(/\r?\n/).filter(Boolean)
+  return records.map((line) => ({ status: line.slice(0, 2).trim() || '?', path: cleanGitText(line.slice(3), 4096) }))
 }
-async function runGit(worktree: string, args: string[]): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    let settled = false
-    const finish = (fn: (value: string) => void, value: string): void => { if (!settled) { settled = true; fn(value) } }
-    const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error('Git command timed out')) } }, 1500)
-    execFile('git', ['-C', worktree, ...args], { shell: false, timeout: 1500, maxBuffer: 256 * 1024 }, (error, stdout) => {
-      clearTimeout(timer)
-      if (error) { finish(reject, error.message); return }
-      finish(resolve, String(stdout))
-    })
-  })
-}
-async function liveSnapshot(worktree: string): Promise<{ commits: CommitRecord[]; changes: ChangeRecord[]; state?: CommitState } | null> {
+async function liveSnapshot(worktree: string): Promise<{ commits: CommitRecord[]; changes: ChangeRecord[]; state: CommitState } | null> {
   try {
-    const logOutput = await runGit(worktree, ['log', '-n', '100', '--format=%H%x09%s'])
-    // JSON is retained as a compatibility read for older producers; production Git emits tabs.
-    if (logOutput.trimStart().startsWith('{')) {
-      const legacy: unknown = JSON.parse(logOutput)
-      if (isRecord(legacy) && Array.isArray(legacy.commits)) {
-        const commits = legacy.commits.map((v) => normalizeCommit(v, 'branch')).filter((v): v is CommitRecord => v !== null)
-        const changes = Array.isArray(legacy.changes) ? legacy.changes.map(normalizeChange).filter((v): v is ChangeRecord => v !== null) : []
-        return { commits, changes, state: commits.length || changes.length ? 'ok' : 'empty' }
-      }
-    }
-    const commits = logOutput.split(/\r?\n/).filter(Boolean).map((line) => {
-      const [hash, ...subject] = line.split('\t')
-      return normalizeCommit({ hash, subject: subject.join('\t') }, 'branch')
-    }).filter((v): v is CommitRecord => v !== null)
-    const statusOutput = await runGit(worktree, ['status', '--porcelain=v1', '--untracked-files=all'])
-    const changes = statusOutput.split(/\r?\n/).filter(Boolean).map((line): ChangeRecord => ({ status: line.slice(0, 2).trim() || '?', path: line.slice(3) }))
+    const logOutput = await runGit(worktree, ['log', '-n', '100', '--format=%H%x09%s', '--'])
+    const candidates = logOutput.split(/\r?\n/).filter(Boolean).map((line) => { const [hash, ...subject] = line.split('\t'); return normalizeCommit({ hash, subject: subject.join('\t') }, 'branch', 'branch') }).filter((v): v is NonNullable<typeof v> => v !== null)
+    const commits = candidates.map((item) => ({ hash: item.hash, subject: item.subject, provenance: item.provenance, contexts: [{ source: item.source, provenance: item.provenance }] }))
+    const changes = parseStatus(await runGit(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '-z', '--']))
     return { commits, changes, state: commits.length || changes.length ? 'ok' : 'empty' }
   } catch { return null }
 }
-export async function getRunCommits(charter: string, run_id: string): Promise<RunCommits> {
+export async function getRunCommits(charter: string, run_id: string, options: CommitListOptions = {}): Promise<RunCommits> {
   assertSafeComponent(charter, 'charter'); assertSafeComponent(run_id, 'run id')
+  const page = options.page ?? 1; const page_size = options.page_size ?? 25
   const runDir = resolveRunDir(getTeamsDir(), charter, run_id)
   const manifestPath = [path.join(runDir, 'session', 'manifest.json'), path.join(runDir, 'manifest.json')].find((p) => fs.existsSync(p))
   if (!manifestPath) throw Object.assign(new Error('Run not found'), { code: 'ENOENT' })
@@ -80,37 +72,21 @@ export async function getRunCommits(charter: string, run_id: string): Promise<Ru
   const worktrees: WorktreeCommits[] = []
   for (const entry of entries) {
     if (!isRecord(entry)) continue
-    // New Hangar manifests use worktreePath. Its presence is authoritative, even
-    // when empty; never silently replace it with the legacy path or repoDir.
-    const hasWorktreePath = Object.prototype.hasOwnProperty.call(entry, 'worktreePath')
-    if (hasWorktreePath && typeof entry.worktreePath !== 'string') continue
-    if (!hasWorktreePath && typeof entry.path !== 'string') continue
-    const displayPath = hasWorktreePath ? entry.worktreePath as string : entry.path as string
-    const persisted = persistedWorktree(entry)
-    // repoDir is display metadata only. Git is queried exclusively against the
-    // explicit worktree path after trusted-root validation.
-    const safe = displayPath ? trustedWorktree(displayPath) : null
-    const live = safe ? await liveSnapshot(safe) : null
-    const noChangesEvidence = optionalRecord(entry, 'no_changes_evidence')
-    const mergeEvidence = optionalRecord(entry, 'merge_evidence')
-    const disposition = optionalString(entry, 'branch_disposition')
-    const hasEvidence = persisted.commits.length > 0 || persisted.changes.length > 0 || noChangesEvidence !== undefined || mergeEvidence !== undefined
-    const state: CommitState = live?.state ?? (noChangesEvidence !== undefined || disposition === 'no_changes' ? 'empty' : (hasEvidence ? (persisted.degraded ? 'degraded' : persisted.commits.length || persisted.changes.length ? 'ok' : 'empty') : 'unavailable'))
-    const normalized: WorktreeCommits = {
-      path: displayPath,
-      commits: live ? live.commits : persisted.commits,
-      changes: live ? live.changes : persisted.changes,
-      state,
-      source: live ? 'live' : 'persisted',
-      ...(persisted.degraded ? { degraded: true } : {}),
-    }
-    for (const key of ['kind', 'memberName', 'worktreePath', 'repoDir', 'branch', 'base', 'branch_disposition'] as const) {
-      const value = optionalString(entry, key)
-      if (value !== undefined) normalized[key] = value
-    }
-    if (mergeEvidence !== undefined) normalized.merge_evidence = mergeEvidence
-    if (noChangesEvidence !== undefined) normalized.no_changes_evidence = noChangesEvidence
+    const paths = pathInfo(entry); const persisted = persistedCommits(entry); const live = paths.inspectPath ? await liveSnapshot(paths.inspectPath) : null
+    const noChangesEvidence = isRecord(entry.no_changes_evidence) ? entry.no_changes_evidence : undefined
+    const mergeEvidence = isRecord(entry.merge_evidence) ? entry.merge_evidence : undefined
+    const disposition = typeof entry.branch_disposition === 'string' ? entry.branch_disposition : undefined
+    const evidence = persisted.commits.length > 0 || persisted.changes.length > 0 || noChangesEvidence !== undefined || mergeEvidence !== undefined
+    const state: CommitState = live?.state ?? (noChangesEvidence !== undefined || disposition === 'no_changes' ? 'empty' : evidence ? (persisted.degraded ? 'degraded' : 'ok') : 'unavailable')
+    const normalized: WorktreeCommits = { path: paths.path, worktreePath: paths.worktreePath, repoDir: paths.repoDir, pathDiagnostics: paths.pathDiagnostics, commits: live?.commits ?? persisted.commits, changes: live?.changes ?? persisted.changes, state, source: live ? 'live' : 'persisted', ...(persisted.degraded ? { degraded: true } : {}) }
+    for (const key of ['kind', 'memberName', 'branch', 'base', 'branch_disposition'] as const) if (typeof entry[key] === 'string') normalized[key] = entry[key]
+    if (mergeEvidence) normalized.merge_evidence = mergeEvidence
+    if (noChangesEvidence) normalized.no_changes_evidence = noChangesEvidence
     worktrees.push(normalized)
   }
-  return { charter, run_id, worktrees, status: 'complete' }
+  const all: FlattenedCommit[] = []
+  const global = new Set<string>()
+  worktrees.forEach((worktree, worktreeIndex) => worktree.commits.forEach((commit) => { const key = `${worktreeIndex}:${commit.hash.toLowerCase()}`; if (global.has(key)) return; global.add(key); all.push({ ...commit, worktreeIndex, worktreePath: worktree.worktreePath, worktreeSource: worktree.source ?? 'persisted' }) }))
+  const start = (page - 1) * page_size
+  return { charter, run_id, worktrees, status: 'complete', items: all.slice(start, start + page_size), total: all.length, page, page_size }
 }

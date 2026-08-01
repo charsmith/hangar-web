@@ -71,12 +71,18 @@ export function useRunDetail(charter: string, runId: string, config?: SWRConfigu
   })
 }
 export function useCommitDetail(charter: string, runId: string, hash: string | null, worktree: number | null, config?: SWRConfiguration<CommitDetailEnvelope>) {
-  const valid = hash !== null && /^[0-9a-f]{40,64}$/i.test(hash) && Number.isInteger(worktree) && worktree !== null && worktree >= 0
+  const valid = hash !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash) && Number.isInteger(worktree) && worktree !== null && worktree >= 0
   const key = valid ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits/${encodeURIComponent(hash)}?worktree=${worktree}` : null
   return useSWR<CommitDetailEnvelope>(key, fetcher, config)
 }
-export function useRunCommits(charter: string, runId: string, active = false, config?: SWRConfiguration<RunCommits>) {
-  return useSWR<RunCommits>(charter && runId ? `${BASE}/runs/${charter}/${runId}/commits` : null, fetcher, activeConfig(active, config))
+export interface RunCommitsQuery { page?: number; page_size?: number }
+export function useRunCommits(charter: string, runId: string, active = false, config?: SWRConfiguration<RunCommits> & RunCommitsQuery) {
+  const params = new URLSearchParams()
+  if (config?.page !== undefined) params.set('page', String(config.page))
+  if (config?.page_size !== undefined) params.set('page_size', String(config.page_size))
+  const query = params.toString()
+  const key = charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits${query ? `?${query}` : ''}` : null
+  return useSWR<RunCommits>(key, fetcher, activeConfig(active, config))
 }
 export function useRunInput(
   charter: string,

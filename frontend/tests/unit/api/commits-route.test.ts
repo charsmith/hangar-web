@@ -8,13 +8,17 @@ async function invoke(p = params()) {
   const { GET } = await import('@/app/api/v0/runs/[charter]/[run_id]/commits/route')
   const response = await GET(req(), { params: p }); return { response, body: await response.json() }
 }
-beforeEach(() => { vi.resetModules(); getRunCommits.mockReset(); getRunCommits.mockResolvedValue({ worktrees: [], status: 'complete' }) })
+beforeEach(() => { vi.resetModules(); getRunCommits.mockReset(); getRunCommits.mockResolvedValue({ worktrees: [], items: [], total: 0, page: 1, page_size: 25, status: 'complete' }) })
 describe('commits API route', () => {
-  it('awaits Promise params and returns the exact non-paginated envelope', async () => {
-    const payload = { worktrees: [{ path: '/repo', commits: [] }], status: 'complete' }; getRunCommits.mockResolvedValue(payload)
+  it('awaits Promise params and returns the exact paginated envelope', async () => {
+    const payload = {
+      worktrees: [{ path: null, worktreePath: null, repoDir: null, pathDiagnostics: { path: { value: null }, worktreePath: { value: null }, repoDir: { value: null } }, commits: [], changes: [], state: 'empty' }],
+      items: [], total: 0, page: 1, page_size: 25, status: 'complete',
+    }
+    getRunCommits.mockResolvedValue(payload)
     const { response, body } = await invoke()
-    expect(response.status).toBe(200); expect(body).toEqual(payload); expect(getRunCommits).toHaveBeenCalledWith('team', 'run')
-    expect(body).not.toHaveProperty('items'); expect(body).not.toHaveProperty('total'); expect(body).not.toHaveProperty('page')
+    expect(response.status).toBe(200); expect(body).toEqual(payload); expect(getRunCommits).toHaveBeenCalledWith('team', 'run', { page: 1, page_size: 25 })
+    expect(body).toHaveProperty('items'); expect(body).toHaveProperty('total', 0); expect(body).toHaveProperty('page', 1); expect(body).toHaveProperty('page_size', 25)
   })
   it.each([
     ['../unsafe', 'run'], ['team', '../unsafe'], ['team', 'run?x=1'], ['team/', 'run'], ['', 'run'], ['team', ''],

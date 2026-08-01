@@ -37,6 +37,7 @@ describe('run commit provenance normalization', () => {
     const worktree = path.join(root, 'repo')
     fs.mkdirSync(worktree, { recursive: true })
     manifest('legacy', { worktrees: [{ path: worktree, branch: 'feature/x', commits: [{ hash: 'a'.repeat(40), subject: 'legacy commit' }] }] })
+    process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
     const { getRunCommits } = await data()
     const result = await getRunCommits('charter', 'legacy')
     expect(result.worktrees[0]).toMatchObject({ path: worktree, branch: 'feature/x', source: 'persisted' })
@@ -82,7 +83,7 @@ describe('run commit provenance normalization', () => {
     manifest('empty-target', { worktrees: [{ kind: 'target', worktreePath: '', path: '/legacy/path', repoDir: '/repo/display-only', branch: 'main', branch_disposition: 'no_changes', no_changes_evidence: { base: 'main', branchHead: '3'.repeat(40), statusPorcelain: '', zeroCommitsVerified: true } }] }, true)
     process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
     const result = await (await data()).getRunCommits('charter', 'empty-target')
-    expect(result.worktrees[0]).toMatchObject({ path: '', worktreePath: '', repoDir: '/repo/display-only', branch: 'main', branch_disposition: 'no_changes', state: 'empty', source: 'persisted' })
+    expect(result.worktrees[0]).toMatchObject({ path: null, worktreePath: null, repoDir: '/repo/display-only', branch: 'main', branch_disposition: 'no_changes', state: 'empty', source: 'persisted', pathDiagnostics: { worktreePath: { value: null, reason: 'empty' } } })
     expect(result.worktrees[0].path).not.toBe('/legacy/path')
     expect(result.worktrees[0].no_changes_evidence).toEqual(expect.objectContaining({ zeroCommitsVerified: true }))
   })
@@ -91,7 +92,9 @@ describe('run commit provenance normalization', () => {
     manifest('malformed-target', { worktrees: [{ kind: 'target', path: '/legacy/path', worktreePath: 42, repoDir: '/display/only/repo', branch: 'main', commits: [{ hash: '4'.repeat(40), subject: 'saved' }] }, { kind: 'shared', repoDir: '/another/repo' }] })
     process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
     const result = await (await data()).getRunCommits('charter', 'malformed-target')
-    expect(result.worktrees).toEqual([])
+    expect(result.worktrees).toHaveLength(2)
+    expect(result.worktrees[0]).toMatchObject({ path: null, worktreePath: null, repoDir: '/display/only/repo', commits: [expect.objectContaining({ hash: '4'.repeat(40) })], pathDiagnostics: { worktreePath: { value: null, reason: 'invalid' }, path: { value: '/legacy/path', reason: 'untrusted' }, repoDir: { value: '/display/only/repo', reason: 'untrusted' } } })
+    expect(result.worktrees[1]).toMatchObject({ path: null, worktreePath: null, repoDir: '/another/repo', pathDiagnostics: { path: { value: null, reason: 'missing' }, worktreePath: { value: null, reason: 'missing' } } })
     expect(execFile).not.toHaveBeenCalled()
   })
 
@@ -107,6 +110,7 @@ describe('run commit provenance normalization', () => {
   it('isolates malformed commit entries rather than discarding valid commits', async () => {
     const worktree = path.join(root, 'repo'); fs.mkdirSync(worktree, { recursive: true })
     manifest('malformed', { worktrees: [{ path: worktree, commits: [{ hash: 'd'.repeat(40), subject: 'valid' }, null, { hash: 'short' }, 'bad'] }] })
+    process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
     const { getRunCommits } = await data(); const result = await getRunCommits('charter', 'malformed')
     expect(result.worktrees[0].commits).toEqual([expect.objectContaining({ hash: 'd'.repeat(40) })])
     expect(result.worktrees[0].degraded).toBe(true)
@@ -134,7 +138,7 @@ describe('run commit provenance normalization', () => {
 describe('Git command and path hardening', () => {
   it('uses fixed execFile arguments without a shell and enforces timeout and maxBuffer', async () => {
     const worktree = path.join(root, 'repo'); fs.mkdirSync(worktree, { recursive: true }); manifest('args', { worktrees: [{ path: worktree }] })
-    execFile.mockImplementationOnce((_c: string, _a: string[], opts: Record<string, unknown>, cb: Function) => { expect(opts).toMatchObject({ shell: false, timeout: 1500, maxBuffer: 256 * 1024 }); cb(null, '{"commits":[],"changes":[]}', '') })
+    execFile.mockImplementation((_c: string, _a: string[], opts: Record<string, unknown>, cb: Function) => { expect(opts).toMatchObject({ shell: false, timeout: 1500, maxBuffer: 256 * 1024 }); cb(null, '', '') })
     await (await data()).getRunCommits('charter', 'args'); expect(execFile).toHaveBeenCalledWith('git', expect.any(Array), expect.objectContaining({ shell: false, timeout: 1500, maxBuffer: 256 * 1024 }), expect.any(Function))
   })
 

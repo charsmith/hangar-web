@@ -22,6 +22,11 @@ describe('GitHub-like commit detail viewer', () => {
     rerender(<CommitDetailViewer isLoading={false} error={new Error('failed')} onBack={vi.fn()} />)
     expect(screen.getByRole('alert')).toHaveTextContent(/failed|unable/i)
   })
+  it('shows the server-provided 503 explanation instead of replacing it with a generic error', () => {
+    const error = Object.assign(new Error('Diff unavailable: retained worktree was removed'), { status: 503 })
+    render(<CommitDetailViewer isLoading={false} error={error} onBack={vi.fn()} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Diff unavailable: retained worktree was removed')
+  })
   it('renders full header metadata, provenance, status, aggregate counts and uncommitted section', () => {
     renderDetail()
     expect(document.body).toHaveTextContent(sha); expect(document.body).toHaveTextContent(sha.slice(0, 8))

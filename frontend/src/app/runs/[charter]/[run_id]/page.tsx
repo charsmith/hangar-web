@@ -584,14 +584,18 @@ function RunDetailPageInner({ params }: PageProps) {
   const detailState = useRunDetail(charter, run_id)
   const { data: run, isLoading, error } = detailState
   const active = run?.status === 'starting' || run?.status === 'running'
-  const commitsState = useRunCommits(charter, run_id, active)
+  const searchParams = useSearchParams()
+  const requestedPage = Number(searchParams.get('page') ?? 1)
+  const requestedPageSize = Number(searchParams.get('page_size') ?? 25)
+  const commitPage = Number.isInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, 10000) : 1
+  const commitPageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(requestedPageSize, 1000) : 25
+  const commitsState = useRunCommits(charter, run_id, active, { page: commitPage, page_size: commitPageSize })
   const sessionState = useRunSession(charter, run_id, active)
   const blackboardState = useRunSessionMd(charter, run_id, 'blackboard', active)
   const infoState = useRunSessionMd(charter, run_id, 'info', active)
   const tasksState = useRunTasks(charter, run_id, active)
   const stepStatsState = useCharterStepStats(charter)
   const router = useRouter()
-  const searchParams = useSearchParams()
   const rawTab = searchParams.get('tab') ?? 'overview'
   const initialTab: Tab = (VALID_TABS as readonly string[]).includes(rawTab)
     ? (rawTab as Tab)
@@ -711,7 +715,7 @@ function RunDetailPageInner({ params }: PageProps) {
           )}
         </Tabs.Content>
         <Tabs.Content value="commits">
-          <CommitsViewer charter={charter} runId={run_id} worktrees={commitsState.data?.worktrees ?? []} isLoading={commitsState.isLoading} error={commitsState.error} isValidating={commitsState.isValidating} />
+          <CommitsViewer charter={charter} runId={run_id} commits={commitsState.data} worktrees={commitsState.data?.worktrees ?? []} isLoading={commitsState.isLoading} error={commitsState.error} isValidating={commitsState.isValidating} isActive={active} />
         </Tabs.Content>
         <Tabs.Content value="task">
           {isLoading ? (
