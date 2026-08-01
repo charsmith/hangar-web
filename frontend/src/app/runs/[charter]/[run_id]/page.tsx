@@ -711,7 +711,7 @@ function RunDetailPageInner({ params }: PageProps) {
           )}
         </Tabs.Content>
         <Tabs.Content value="commits">
-          <CommitsViewer worktrees={commitsState.data?.worktrees ?? []} isLoading={commitsState.isLoading} error={commitsState.error} isValidating={commitsState.isValidating} />
+          <CommitsViewer charter={charter} runId={run_id} worktrees={commitsState.data?.worktrees ?? []} isLoading={commitsState.isLoading} error={commitsState.error} isValidating={commitsState.isValidating} />
         </Tabs.Content>
         <Tabs.Content value="task">
           {isLoading ? (

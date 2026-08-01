@@ -1,10 +1,12 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CommitsViewer } from '@/components/runs/CommitsViewer'
+vi.mock('@/lib/api', () => ({ useCommitDetail: vi.fn(() => ({ data: undefined, isLoading: false })) }))
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }))
 
 type Props = React.ComponentProps<typeof CommitsViewer>
 const commit = (hash: string, subject: string, provenance: string) => ({ hash, subject, provenance })
-const base: Props = { worktrees: [], isLoading: false, error: undefined, isValidating: false }
+const base: Props = { charter: 'c', runId: 'r', worktrees: [], isLoading: false, error: undefined, isValidating: false }
 
 describe('CommitsViewer accessible commit states', () => {
   it('shows a skeleton while loading and an alert with retry guidance on error', () => {
@@ -27,6 +29,7 @@ describe('CommitsViewer accessible commit states', () => {
     expect(screen.getByText(/merged/i)).toBeInTheDocument(); expect(screen.getAllByText(/branch/i).length).toBeGreaterThan(0)
     expect(screen.getByText('src/a.ts')).toBeInTheDocument()
     expect(screen.getByText('a'.repeat(40))).toHaveAttribute('title', 'a'.repeat(40))
+    expect(screen.getByText('a'.repeat(40)).closest('a')).toHaveAttribute('href', expect.stringContaining('commit=' + 'a'.repeat(40)))
   })
   it('marks stale data during a background refresh and isolates malformed entries', () => {
     render(<CommitsViewer {...base} isValidating isStale worktrees={[{ path: '/repo', state: 'degraded', degraded: true, commits: [commit('c'.repeat(40), 'valid', 'branch')] }]} />)
@@ -35,6 +38,6 @@ describe('CommitsViewer accessible commit states', () => {
   it('provides semantic lists and keyboard-focusable full-hash controls', () => {
     render(<CommitsViewer {...base} worktrees={[{ path: '/repo', state: 'ok', commits: [commit('d'.repeat(40), 'subject', 'branch')] }]} />)
     expect(screen.getAllByRole('list').length).toBeGreaterThan(0)
-    expect(screen.getByText('d'.repeat(40))).toHaveAttribute('tabIndex', '0')
+    expect(screen.getByText('d'.repeat(40)).closest('a')).toHaveAttribute('href', expect.stringContaining('commit=' + 'd'.repeat(40)))
   })
 })

@@ -72,6 +72,16 @@ describe('typed SWR API polling contracts', () => {
     expect((config as { refreshInterval?: (data?: unknown) => number }).refreshInterval?.({ items: [{ status: 'completed' }] })).toBe(0)
   })
 
+  it('builds an encoded full-hash commit detail key only when every selector is present', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useCommitDetail('charter/name', 'run/id', null, null)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBeNull()
+    api.useCommitDetail('charter/name', 'run/id', 'a'.repeat(40), 2)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/runs/charter%2Fname/run%2Fid/commits/' + 'a'.repeat(40) + '?worktree=2')
+    api.useCommitDetail('c', 'r', 'short', 0)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBeNull()
+  })
+
   it('retains pagination parameters for an empty page instead of changing the key', async () => {
     const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
     api.useRuns({ page: 9, page_size: 10, charter: 'c', search: 'x', status: 'completed' })
