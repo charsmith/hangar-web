@@ -25,6 +25,12 @@ function trustedWorktree(value: string): string | null {
   return path.resolve(value)
 }
 function normalizeChange(value: unknown): ChangeRecord | null { return isRecord(value) && typeof value.path === 'string' && typeof value.status === 'string' ? { path: value.path, status: value.status } : null }
+function optionalString(value: RecordValue, key: string): string | undefined {
+  return typeof value[key] === 'string' ? value[key] : undefined
+}
+function optionalRecord(value: RecordValue, key: string): Record<string, unknown> | undefined {
+  return isRecord(value[key]) ? value[key] : undefined
+}
 function persistedWorktree(value: RecordValue): { commits: CommitRecord[]; degraded: boolean; changes: ChangeRecord[] } {
   const delivered = Array.isArray(value.deliveredCommits) ? value.deliveredCommits : []
   const branch = Array.isArray(value.commits) ? value.commits : []
@@ -73,12 +79,38 @@ export async function getRunCommits(charter: string, run_id: string): Promise<Ru
   const entries = isRecord(parsed) && Array.isArray(parsed.worktrees) ? parsed.worktrees : []
   const worktrees: WorktreeCommits[] = []
   for (const entry of entries) {
-    if (!isRecord(entry) || typeof entry.path !== 'string') continue
+    if (!isRecord(entry)) continue
+    // New Hangar manifests use worktreePath. Its presence is authoritative, even
+    // when empty; never silently replace it with the legacy path or repoDir.
+    const hasWorktreePath = Object.prototype.hasOwnProperty.call(entry, 'worktreePath')
+    if (hasWorktreePath && typeof entry.worktreePath !== 'string') continue
+    if (!hasWorktreePath && typeof entry.path !== 'string') continue
+    const displayPath = hasWorktreePath ? entry.worktreePath as string : entry.path as string
     const persisted = persistedWorktree(entry)
-    const safe = trustedWorktree(entry.path)
+    // repoDir is display metadata only. Git is queried exclusively against the
+    // explicit worktree path after trusted-root validation.
+    const safe = displayPath ? trustedWorktree(displayPath) : null
     const live = safe ? await liveSnapshot(safe) : null
-    const hasEvidence = persisted.commits.length > 0 || persisted.changes.length > 0 || isRecord(entry.no_changes_evidence)
-    worktrees.push({ path: entry.path, ...(typeof entry.branch === 'string' ? { branch: entry.branch } : {}), commits: live ? live.commits : persisted.commits, changes: live ? live.changes : persisted.changes, state: live?.state ?? (isRecord(entry.no_changes_evidence) ? 'empty' : (safe && hasEvidence ? (persisted.degraded ? 'degraded' : persisted.commits.length || persisted.changes.length ? 'ok' : 'empty') : 'unavailable')), source: live ? 'live' : 'persisted', ...(persisted.degraded ? { degraded: true } : {}) })
+    const noChangesEvidence = optionalRecord(entry, 'no_changes_evidence')
+    const mergeEvidence = optionalRecord(entry, 'merge_evidence')
+    const disposition = optionalString(entry, 'branch_disposition')
+    const hasEvidence = persisted.commits.length > 0 || persisted.changes.length > 0 || noChangesEvidence !== undefined || mergeEvidence !== undefined
+    const state: CommitState = live?.state ?? (noChangesEvidence !== undefined || disposition === 'no_changes' ? 'empty' : (hasEvidence ? (persisted.degraded ? 'degraded' : persisted.commits.length || persisted.changes.length ? 'ok' : 'empty') : 'unavailable'))
+    const normalized: WorktreeCommits = {
+      path: displayPath,
+      commits: live ? live.commits : persisted.commits,
+      changes: live ? live.changes : persisted.changes,
+      state,
+      source: live ? 'live' : 'persisted',
+      ...(persisted.degraded ? { degraded: true } : {}),
+    }
+    for (const key of ['kind', 'memberName', 'worktreePath', 'repoDir', 'branch', 'base', 'branch_disposition'] as const) {
+      const value = optionalString(entry, key)
+      if (value !== undefined) normalized[key] = value
+    }
+    if (mergeEvidence !== undefined) normalized.merge_evidence = mergeEvidence
+    if (noChangesEvidence !== undefined) normalized.no_changes_evidence = noChangesEvidence
+    worktrees.push(normalized)
   }
   return { charter, run_id, worktrees, status: 'complete' }
 }

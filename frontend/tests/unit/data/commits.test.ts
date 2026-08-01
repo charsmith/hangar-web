@@ -56,6 +56,45 @@ describe('run commit provenance normalization', () => {
     expect(result.worktrees[0].state).toBe('empty')
   })
 
+  it('preserves typed shared-worktree metadata and persisted merge evidence without consulting Git', async () => {
+    const worktree = path.join(root, 'shared-worktree'); fs.mkdirSync(worktree, { recursive: true })
+    manifest('shared-metadata', {
+      worktrees: [{
+        kind: 'shared', memberName: 'worker-a', worktreePath: worktree, repoDir: '/display/only/repo',
+        branch: 'feature/shared', base: 'base-branch', branch_disposition: 'merged',
+        deliveredCommits: [{ hash: '1'.repeat(40), subject: 'merged change' }],
+        merge_evidence: { base: 'base-branch', targetHead: '2'.repeat(40), deliveredCommits: ['1'.repeat(40)], containedCommits: ['1'.repeat(40)] },
+      }],
+    })
+    process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
+    const result = await (await data()).getRunCommits('charter', 'shared-metadata')
+    expect(result.worktrees).toHaveLength(1)
+    expect(result.worktrees[0]).toMatchObject({
+      path: worktree, kind: 'shared', memberName: 'worker-a', worktreePath: worktree,
+      repoDir: '/display/only/repo', branch: 'feature/shared', base: 'base-branch', branch_disposition: 'merged',
+      source: 'persisted', state: 'ok',
+    })
+    expect(result.worktrees[0].commits).toEqual([expect.objectContaining({ hash: '1'.repeat(40), provenance: 'merged' })])
+    expect(result.worktrees[0].merge_evidence).toEqual(expect.objectContaining({ targetHead: '2'.repeat(40) }))
+  })
+
+  it('uses an explicitly present empty worktree path instead of inventing a legacy path', async () => {
+    manifest('empty-target', { worktrees: [{ kind: 'target', worktreePath: '', path: '/legacy/path', repoDir: '/repo/display-only', branch: 'main', branch_disposition: 'no_changes', no_changes_evidence: { base: 'main', branchHead: '3'.repeat(40), statusPorcelain: '', zeroCommitsVerified: true } }] }, true)
+    process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
+    const result = await (await data()).getRunCommits('charter', 'empty-target')
+    expect(result.worktrees[0]).toMatchObject({ path: '', worktreePath: '', repoDir: '/repo/display-only', branch: 'main', branch_disposition: 'no_changes', state: 'empty', source: 'persisted' })
+    expect(result.worktrees[0].path).not.toBe('/legacy/path')
+    expect(result.worktrees[0].no_changes_evidence).toEqual(expect.objectContaining({ zeroCommitsVerified: true }))
+  })
+
+  it('does not derive a Git path from malformed worktree metadata', async () => {
+    manifest('malformed-target', { worktrees: [{ kind: 'target', path: '/legacy/path', worktreePath: 42, repoDir: '/display/only/repo', branch: 'main', commits: [{ hash: '4'.repeat(40), subject: 'saved' }] }, { kind: 'shared', repoDir: '/another/repo' }] })
+    process.env.HANGAR_TRUSTED_REPO_ROOTS = ''
+    const result = await (await data()).getRunCommits('charter', 'malformed-target')
+    expect(result.worktrees).toEqual([])
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
   it('parses real tab-delimited git log and porcelain status output', async () => {
     const worktree = path.join(root, 'repo'); fs.mkdirSync(worktree, { recursive: true })
     manifest('git-output', { worktrees: [{ path: worktree }] })
