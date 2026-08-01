@@ -50,5 +50,40 @@ describe('paged commits viewer regressions', () => {
     expect(screen.getByText(/refreshing|updating/i)).toBeInTheDocument()
     rerender(<Viewer {...base} isValidating isActive={false} />)
     expect(screen.queryByText(/refreshing|updating/i)).not.toBeInTheDocument()
+    rerender(<Viewer {...base} isValidating isActive={false} isStale />)
+    expect(screen.queryByText(/refreshing|updating/i)).not.toBeInTheDocument()
+  })
+
+  it('renders one primary row per aggregate SHA with both location contexts and no compatibility cards', () => {
+    const duplicate = {
+      ...response,
+      worktrees: [
+        { ...response.worktrees[0], commits: [{ hash: firstSha, subject: 'compatibility one', provenance: 'merged', contexts: [{ source: 'delivered', provenance: 'merged' }] }] },
+        { ...response.worktrees[0], commits: [{ hash: firstSha, subject: 'compatibility two', provenance: 'branch', contexts: [{ source: 'branch', provenance: 'branch' }] }] },
+      ],
+      items: [{ ...response.items[0], locations: [
+        { worktreeIndex: 0, path: '/repo-one', repoDir: '/repo-one', locationSource: 'persisted', worktreeSource: 'persisted', provenance: 'merged', timestamp: null, branch: 'main', kind: 'target', member: 'planner' },
+        { worktreeIndex: 1, path: '/repo-two', repoDir: '/repo-two', locationSource: 'live', worktreeSource: 'live', provenance: 'branch', timestamp: '2026-01-02T00:00:00Z', branch: 'feature', kind: 'agent', member: 'coder' },
+      ] }], total: 1, page: 1, page_size: 25,
+    }
+    render(<Viewer {...base} commits={duplicate} worktrees={duplicate.worktrees} />)
+    expect(screen.getAllByText(firstSha)).toHaveLength(1)
+    expect(screen.getByText(/repo-one/)).toBeInTheDocument()
+    expect(screen.getByText(/repo-two/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /compatibility/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/compatibility snapshot/i)).not.toBeInTheDocument()
+  })
+
+  it('deduplicates legacy worktree fallback rows when the paginated items envelope is absent', () => {
+    const legacy = {
+      ...base,
+      commits: undefined,
+      worktrees: [
+        { ...response.worktrees[0], commits: [{ hash: firstSha, subject: 'same SHA', provenance: 'merged', contexts: [] }] },
+        { ...response.worktrees[0], commits: [{ hash: firstSha.toUpperCase(), subject: 'same SHA', provenance: 'branch', contexts: [] }] },
+      ],
+    }
+    render(<Viewer {...legacy} />)
+    expect(screen.getAllByText(firstSha)).toHaveLength(1)
   })
 })

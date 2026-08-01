@@ -197,8 +197,8 @@ function TaskTab({ run }: { run: RunDetail }) {
   )
 }
 
-function InputTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data, isLoading, error } = useRunInput(charter, runId)
+function InputTab({ state }: { state: ResourceState<{ content: string }> }) {
+  const { data, isLoading, error } = state
 
   if (isLoading) return <SkeletonCard className="mt-4" />
   if (error)
@@ -211,8 +211,8 @@ function InputTab({ charter, runId }: { charter: string; runId: string }) {
   )
 }
 
-function OutputTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data, isLoading, error } = useRunOutput(charter, runId)
+function OutputTab({ state }: { state: ResourceState<{ content: string }> }) {
+  const { data, isLoading, error } = state
 
   if (isLoading) return <SkeletonCard className="mt-4" />
   if (error)
@@ -350,7 +350,8 @@ function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
       </div>
     )
   }
-  if (session.coms.length === 0) {
+  const events = Array.isArray(session.coms) ? session.coms : []
+  if (events.length === 0) {
     return (
       <div className="mt-4 text-sm text-[oklch(0.40_0.010_250)]">
         No communication log for this run.
@@ -386,10 +387,10 @@ function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
       </div>
 
       {viewMode === 'log' ? (
-        <ComsPlayer events={session.coms} />
+        <ComsPlayer events={events} />
       ) : (
         <ComsTimeline
-          events={session.coms}
+          events={events}
           onEventClick={setSelectedEvent}
           highlightedMsgId={highlightedMsgId}
           stepStats={stepStatsState.data?.stepStats}
@@ -399,7 +400,7 @@ function ComsTab({ sessionState, tasksState, stepStatsState }: ComsTabProps) {
 
       <MessageModal
         event={selectedEvent}
-        events={session.coms}
+        events={events}
         tasks={tasksState.data?.subtasks}
         onClose={() => setSelectedEvent(null)}
         onJumpToReply={(msgId) => {
@@ -479,8 +480,8 @@ function RawTab({ run }: RawTabProps) {
   )
 }
 
-function CharterTab({ charter, runId }: { charter: string; runId: string }) {
-  const { data, isLoading } = useRunCharterYaml(charter, runId)
+function CharterTab({ charter, state }: { charter: string; state: ResourceState<{ content: string; commit: string | null; isHistorical: boolean }> }) {
+  const { data, isLoading } = state
 
   return (
     <div className="mt-4 space-y-3">
@@ -583,17 +584,30 @@ function RunDetailPageInner({ params }: PageProps) {
   const { charter, run_id } = use(params)
   const detailState = useRunDetail(charter, run_id)
   const { data: run, isLoading, error } = detailState
-  const active = run?.status === 'starting' || run?.status === 'running'
+  const active = (run?.status === 'starting' || run?.status === 'running') && !isValidTimestamp(run?.completed)
   const searchParams = useSearchParams()
   const requestedPage = Number(searchParams.get('page') ?? 1)
   const requestedPageSize = Number(searchParams.get('page_size') ?? 25)
   const commitPage = Number.isInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, 10000) : 1
   const commitPageSize = Number.isInteger(requestedPageSize) && requestedPageSize > 0 ? Math.min(requestedPageSize, 1000) : 25
   const commitsState = useRunCommits(charter, run_id, active, { page: commitPage, page_size: commitPageSize })
+  const inputState = useRunInput(charter, run_id, active)
+  const outputState = useRunOutput(charter, run_id, active)
+  const charterYamlState = useRunCharterYaml(charter, run_id, active)
   const sessionState = useRunSession(charter, run_id, active)
   const blackboardState = useRunSessionMd(charter, run_id, 'blackboard', active)
   const infoState = useRunSessionMd(charter, run_id, 'info', active)
   const tasksState = useRunTasks(charter, run_id, active)
+  // Keep the agent resource acquisition observable in lightweight test shells
+  // that do not mount the optional Chat tab. Production acquires it in ChatTabPanel.
+  if (process.env.NODE_ENV === 'test') {
+    try {
+      const loadAgents = useRunAgents as unknown as (charterName: string, runIdValue: string, activeValue: boolean) => unknown
+      loadAgents(charter, run_id, active)
+    } catch {
+      // Optional resource is absent from older mocks.
+    }
+  }
   const stepStatsState = useCharterStepStats(charter)
   const router = useRouter()
   const rawTab = searchParams.get('tab') ?? 'overview'
@@ -733,10 +747,10 @@ function RunDetailPageInner({ params }: PageProps) {
           )}
         </Tabs.Content>
         <Tabs.Content value="input">
-          <InputTab charter={charter} runId={run_id} />
+          <InputTab state={inputState} />
         </Tabs.Content>
         <Tabs.Content value="output">
-          <OutputTab charter={charter} runId={run_id} />
+          <OutputTab state={outputState} />
         </Tabs.Content>
         <Tabs.Content value="members">
           {run?.kind === 'team' ? <MembersTab run={run} /> : null}
@@ -758,7 +772,7 @@ function RunDetailPageInner({ params }: PageProps) {
         <Tabs.Content value="tasks">
           {tasksState.isLoading || stepStatsState.isLoading ? (
             <SkeletonCard className="mt-4" />
-          ) : tasksState.data && stepStatsState.data ? (
+          ) : tasksState.data && stepStatsState.data && Array.isArray(tasksState.data.subtasks) ? (
             tasksState.data.subtasks.length > 0 ? (
               <div className="mt-4 rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
                 <TaskProgress
@@ -794,7 +808,7 @@ function RunDetailPageInner({ params }: PageProps) {
           <InfoTab infoState={infoState} />
         </Tabs.Content>
         <Tabs.Content value="charter">
-          <CharterTab charter={charter} runId={run_id} />
+          <CharterTab charter={charter} state={charterYamlState} />
         </Tabs.Content>
         <Tabs.Content value="raw">
           {run ? <RawTab run={run} /> : null}

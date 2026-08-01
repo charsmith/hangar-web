@@ -1,4 +1,4 @@
-.PHONY: dev build test lint typecheck install
+.PHONY: dev build test test-e2e lint typecheck install
 
 dev:
 	docker compose up
@@ -8,6 +8,9 @@ build:
 
 test:
 	cd frontend && yarn test:run
+
+test-e2e:
+	cd frontend && yarn test:e2e
 
 lint:
 	cd frontend && yarn lint

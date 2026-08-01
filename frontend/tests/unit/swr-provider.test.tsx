@@ -48,4 +48,10 @@ describe('SWRProvider', () => {
     expect(value.revalidateOnFocus).toBe(false)
     expect(value.compare).toBe(dequal)
   })
+
+  it('disables global reconnect revalidation as well as focus revalidation', () => {
+    render(<SWRProvider><span>child</span></SWRProvider>)
+    const value = (SWRConfig as ReturnType<typeof vi.fn>).mock.calls[0][0].value
+    expect(value.revalidateOnReconnect).toBe(false)
+  })
 })

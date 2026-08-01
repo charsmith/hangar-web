@@ -24,6 +24,19 @@ async function page() { const Page = (await import('@/app/runs/[charter]/[run_id
 describe('run detail commits tab and polling', () => {
   it('adds a Commits tab while retaining existing tabs and passes active status to the commits hook', async () => { await page(); expect(screen.getByRole('tab', { name: /commits/i })).toBeInTheDocument(); expect(screen.getByRole('tab', { name: /overview/i })).toBeInTheDocument(); expect(hooks.useRunCommits).toHaveBeenCalledWith('c', 'r', true, { page: 1, page_size: 25 }) })
   it('stops active commits polling after terminal status', async () => { hooks.useRunDetail.mockReturnValue({ data: { ...run, status: 'completed' }, isLoading: false }); await page(); expect(hooks.useRunCommits).toHaveBeenCalledWith('c', 'r', false, { page: 1, page_size: 25 }) })
+  it('treats a running record with a valid completion timestamp as terminal for every per-run subscription', async () => {
+    hooks.useRunDetail.mockReturnValue({ data: { ...run, status: 'running', completed: '2026-07-11T01:00:00Z' }, isLoading: false })
+    await page()
+    expect(hooks.useRunCommits).toHaveBeenCalledWith('c', 'r', false, { page: 1, page_size: 25 })
+    expect(hooks.useRunInput).toHaveBeenCalledWith('c', 'r', false)
+    expect(hooks.useRunOutput).toHaveBeenCalledWith('c', 'r', false)
+    expect(hooks.useRunCharterYaml).toHaveBeenCalledWith('c', 'r', false)
+    expect(hooks.useRunSession).toHaveBeenCalledWith('c', 'r', false)
+    expect(hooks.useRunSessionMd).toHaveBeenCalledWith('c', 'r', 'blackboard', false)
+    expect(hooks.useRunSessionMd).toHaveBeenCalledWith('c', 'r', 'info', false)
+    expect(hooks.useRunTasks).toHaveBeenCalledWith('c', 'r', false)
+    expect(hooks.useRunAgents).toHaveBeenCalledWith('c', 'r', false)
+  })
   it('falls back to Overview for an invalid tab URL', async () => { vi.doMock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams('tab=not-a-tab') })); await page(); expect(screen.getByRole('tabpanel')).toBeInTheDocument() })
   it('requests detail only for a selected full hash and preserves the commits list', async () => {
     vi.doMock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }), useSearchParams: () => new URLSearchParams('tab=commits&commit=' + 'a'.repeat(40) + '&worktree=0') }))

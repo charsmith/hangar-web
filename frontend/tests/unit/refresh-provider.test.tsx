@@ -276,4 +276,17 @@ describe('RefreshProvider', () => {
     const mutateOptions = mockMutate.mock.calls[0][2]
     expect(mutateOptions).toEqual({ revalidate: true, populateCache: false })
   })
+
+  it('refreshes only exact same-origin collection endpoints and accepts their query strings', () => {
+    useStats.mockReturnValue({ data: { activeRuns: 1 } })
+    render(<RefreshProvider><span /></RefreshProvider>)
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+    const [filterFn] = mockMutate.mock.calls[0]
+    for (const key of ['/api/v0/stats', '/api/v0/model-stats', '/api/v0/runs', '/api/v0/runs?status=running', '/api/v0/charters', '/api/v0/charters?page=2']) expect(filterFn(key)).toBe(true)
+    for (const key of [
+      'https://evil.example/api/v0/runs', '//evil.example/api/v0/runs', 'javascript:/api/v0/runs',
+      '/api/v0/runs/c/r/commits', '/api/v0/runs/c/r/session', '/api/v0/stats/extra', '/api/v0/model-stats/extra',
+      '/api/v0/runs-extra', '/api/v0/charters-extra', 'not-a-key',
+    ]) expect(filterFn(key)).toBe(false)
+  })
 })

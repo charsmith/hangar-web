@@ -87,4 +87,56 @@ describe('typed SWR API polling contracts', () => {
     api.useRuns({ page: 9, page_size: 10, charter: 'c', search: 'x', status: 'completed' })
     expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/runs?page=9&page_size=10&charter=c&search=x&status=completed')
   })
+
+  it('enforces inactive polling defaults for every per-run resource despite caller overrides', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    const config = { refreshInterval: 99_999, revalidateOnFocus: true, revalidateOnReconnect: true, shouldRetryOnError: true, errorRetryInterval: 1 }
+    const calls: Array<() => unknown> = [
+      () => api.useRunCommits('c', 'r', false, config),
+      () => api.useRunInput('c', 'r', false, config),
+      () => api.useRunOutput('c', 'r', false, config),
+      () => api.useRunCharterYaml('c', 'r', false, config),
+      () => api.useRunSession('c', 'r', false, config),
+      () => api.useRunSessionMd('c', 'r', 'info', false, config),
+      () => api.useRunTasks('c', 'r', false, config),
+      () => api.useRunAgents('c', 'r', false, config),
+      () => api.useRunAgent('c', 'r', 'planner', false, config),
+    ]
+    for (const call of calls) {
+      useSWR.mockClear(); call()
+      const options = useSWR.mock.calls.at(-1)?.[2] as Record<string, unknown>
+      expect(options).toMatchObject({ refreshInterval: 0, revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false, errorRetryInterval: 0 })
+    }
+  })
+
+  it('enforces active five-second polling and reconnect/retry defaults for every per-run resource', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    const config = { refreshInterval: 99_999, revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false, errorRetryInterval: 1 }
+    const calls: Array<() => unknown> = [
+      () => api.useRunCommits('c', 'r', true, config),
+      () => api.useRunInput('c', 'r', true, config),
+      () => api.useRunOutput('c', 'r', true, config),
+      () => api.useRunCharterYaml('c', 'r', true, config),
+      () => api.useRunSession('c', 'r', true, config),
+      () => api.useRunSessionMd('c', 'r', 'info', true, config),
+      () => api.useRunTasks('c', 'r', true, config),
+      () => api.useRunAgents('c', 'r', true, config),
+      () => api.useRunAgent('c', 'r', 'planner', true, config),
+    ]
+    for (const call of calls) {
+      useSWR.mockClear(); call()
+      const options = useSWR.mock.calls.at(-1)?.[2] as Record<string, unknown>
+      expect(options).toMatchObject({ refreshInterval: 5000, revalidateOnFocus: true, revalidateOnReconnect: true, shouldRetryOnError: true, errorRetryInterval: 5000 })
+    }
+  })
+
+  it('keeps detail conservative and stops polling when a running record has a valid completion timestamp', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRunDetail('c', 'r')
+    const options = useSWR.mock.calls.at(-1)?.[2] as { refreshInterval: (latest?: unknown) => number; revalidateOnFocus?: boolean; revalidateOnReconnect?: boolean }
+    expect(options.refreshInterval({ status: 'running', completed: '2026-01-01T00:00:00Z' })).toBe(0)
+    expect(options.refreshInterval({ status: 'running', completed: 'not-a-date' })).toBe(5000)
+    expect(options.revalidateOnFocus).toBe(false)
+    expect(options.revalidateOnReconnect).toBe(false)
+  })
 })

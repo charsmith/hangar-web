@@ -132,4 +132,65 @@ describe('commit list normalization regressions', () => {
       contexts: [{ source: 'branch', provenance: 'branch' }],
     })
   })
+
+  it('aggregates the same SHA globally while retaining duplicate compatibility records and two locations', async () => {
+    manifest('global-dedup', {
+      worktrees: [
+        { path: '/not-trusted/one', commits: [{ hash: sha40, subject: 'first occurrence' }] },
+        { path: '/not-trusted/two', commits: [{ hash: sha40.toLowerCase(), subject: 'second occurrence' }] },
+      ],
+    })
+    const result = await (await loadData()).getRunCommits('charter', 'global-dedup')
+    expect(result.worktrees).toHaveLength(2)
+    expect(result.worktrees[0].commits).toHaveLength(1)
+    expect(result.worktrees[1].commits).toHaveLength(1)
+    expect(result.total).toBe(1)
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0].locations).toHaveLength(2)
+    expect(result.items[0].locations.map((location: { worktreeIndex: number }) => location.worktreeIndex)).toEqual([0, 1])
+    expect(result.items[0].timestamp).toBeNull()
+  })
+
+  it('records a single same-worktree occurrence with delivered and branch contexts', async () => {
+    manifest('contexts', { worktrees: [{ deliveredCommits: [{ hash: sha40, subject: 'delivered' }], commits: [{ hash: sha40, subject: 'branch' }] }] })
+    const result = await (await loadData()).getRunCommits('charter', 'contexts')
+    expect(result.worktrees[0].commits).toHaveLength(1)
+    expect(result.worktrees[0].commits[0].contexts).toEqual([
+      { source: 'delivered', provenance: 'merged' }, { source: 'branch', provenance: 'branch' },
+    ])
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0].locations).toHaveLength(1)
+    expect(result.items[0].locations[0]).toMatchObject({ worktreeIndex: 0, locationSource: 'persisted', worktreeSource: 'persisted', provenance: 'merged', timestamp: null })
+  })
+
+  it('normalizes live committer then author timestamps and handles invalid or missing dates', async () => {
+    const liveRoot = path.join(root, 'live-root'); const repo = path.join(liveRoot, 'repo')
+    fs.mkdirSync(repo, { recursive: true }); process.env.HANGAR_TRUSTED_REPO_ROOTS = liveRoot
+    manifest('live-dates', { worktrees: [{ worktreePath: repo, commits: [] }] })
+    execFile.mockImplementation((_command: string, args: string[], _options: unknown, callback: (error: Error | null, stdout: string) => void) => {
+      if (args.includes('log')) callback(null, `${sha40}\x00not-a-date\x002026-04-03T04:05:06-04:00\x00uses author fallback\n${sha64}\x00not-a-date\x00not-a-date\x00invalid date\n`)
+      else callback(null, '')
+    })
+    const result = await (await loadData()).getRunCommits('charter', 'live-dates')
+    expect(result.items).toHaveLength(2)
+    expect(result.items[0]).toMatchObject({ hash: sha40, worktreeSource: 'live', timestamp: '2026-04-03T08:05:06.000Z' })
+    expect(result.items[0].locations[0]).toMatchObject({ locationSource: 'live', timestamp: '2026-04-03T08:05:06.000Z' })
+    expect(result.items[1].timestamp).toBeNull()
+  })
+
+  it('orders unique timeline items by timestamp descending with SHA and occurrence tie breaks', async () => {
+    const liveRoot = path.join(root, 'timeline-root'); const repo = path.join(liveRoot, 'repo')
+    fs.mkdirSync(repo, { recursive: true }); process.env.HANGAR_TRUSTED_REPO_ROOTS = liveRoot
+    manifest('timeline', { worktrees: [{ worktreePath: repo, commits: [] }] })
+    execFile.mockImplementation((_command: string, args: string[], _options: unknown, callback: (error: Error | null, stdout: string) => void) => {
+      if (args.includes('log')) callback(null, `${sha40}\x002024-01-01T00:00:00Z\x002024-01-01T00:00:00Z\x00old\n${sha64}\x002025-01-01T00:00:00Z\x002025-01-01T00:00:00Z\x00new\n`)
+      else callback(null, '')
+    })
+    const result = await (await loadData()).getRunCommits('charter', 'timeline', { page: 1, page_size: 1 })
+    expect(result.total).toBe(2)
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0].hash).toBe(sha64)
+    const second = await (await loadData()).getRunCommits('charter', 'timeline', { page: 2, page_size: 1 })
+    expect(second.items[0].hash).toBe(sha40)
+  })
 })

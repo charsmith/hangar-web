@@ -6,8 +6,8 @@ import { useStats } from './api'
 const IDLE_MS = 30_000
 const ACTIVE_MS = 5_000
 
-// Keys that have their own polling — don't double-refresh them
-const SKIP_PATTERNS = ['/session/blackboard', '/session/info', '/session']
+// Only collection endpoints are refreshed here; per-run resources own their lifecycle polling.
+const COLLECTION_KEY = /^\/api\/v0\/(?:stats|model-stats|runs|charters)(?:\?.*)?$/
 
 interface RefreshContextValue {
   intervalMs: number
@@ -29,9 +29,7 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     const id = setInterval(() => {
       mutate(
         (key: unknown) =>
-          typeof key === 'string' &&
-          key.startsWith('/api/v0/') &&
-          !SKIP_PATTERNS.some((p) => key.includes(p)),
+          typeof key === 'string' && COLLECTION_KEY.test(key),
         undefined,
         { revalidate: true, populateCache: false }
       )

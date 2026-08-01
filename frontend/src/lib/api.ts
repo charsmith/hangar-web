@@ -1,224 +1,147 @@
 'use client'
 import useSWR, { type SWRConfiguration } from 'swr'
-import type {
-  DashboardStats,
-  DisplayStatus,
-  ModelStats,
-  PaginatedResponse,
-  RunDetail,
-  RunSummary,
-  SessionData,
-} from './types/run'
+import type { DashboardStats, DisplayStatus, ModelStats, PaginatedResponse, RunDetail, RunSummary, SessionData } from './types/run'
 import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
 import type { RunCommits, CommitDetailEnvelope } from './types/commits'
+import { isValidTimestamp } from './utils/runTiming'
+
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
+
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  readonly body: unknown
+  constructor(status: number, message: string, body: unknown = undefined) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.body = body
   }
 }
+
+function conciseErrorMessage(status: number, statusText: string, body: unknown): string {
+  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500)
+  if (typeof body === 'object' && body !== null && !Array.isArray(body)) {
+    const record = body as Record<string, unknown>
+    if (typeof record.message === 'string' && record.message.trim()) return record.message.trim().slice(0, 500)
+    if (typeof record.error === 'string' && record.error.trim()) return record.error.trim().slice(0, 500)
+  }
+  return statusText || `Request failed (${status})`
+}
+
 async function fetcher<T>(url: string): Promise<T> {
   const response = await fetch(url)
   if (!response.ok) {
-    const text = await response.text().catch(() => response.statusText)
-    throw new ApiError(response.status, text)
+    let body: unknown
+    try {
+      const text = await response.text()
+      if (text) {
+        try { body = JSON.parse(text) as unknown } catch {
+          // A malformed JSON response is not a safe diagnostic payload. Plain text
+          // responses remain available as the typed body below.
+          if (!response.headers.get('content-type')?.toLowerCase().includes('json')) body = text
+        }
+      }
+    } catch { /* Preserve a useful status fallback when reading the body fails. */ }
+    throw new ApiError(response.status, conciseErrorMessage(response.status, response.statusText, body), body)
   }
   return response.json() as Promise<T>
 }
-export function refreshWhileActive(latest?: Pick<RunDetail, 'status'>): number {
-  return !latest || latest.status === 'starting' || latest.status === 'running'
-    ? ACTIVE_POLL_INTERVAL_MS
-    : 0
+
+export function refreshWhileActive(latest?: Pick<RunDetail, 'status' | 'completed'>): number {
+  if (!latest || (latest.status === 'starting' || latest.status === 'running') && !isValidTimestamp(latest.completed)) return ACTIVE_POLL_INTERVAL_MS
+  return 0
 }
-export function useStats(config?: SWRConfiguration<DashboardStats>) {
-  return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, config)
+
+function activeConfig<T>(active: boolean, config?: SWRConfiguration<T>): SWRConfiguration<T> {
+  return {
+    ...config,
+    refreshInterval: active ? ACTIVE_POLL_INTERVAL_MS : 0,
+    revalidateOnFocus: active,
+    revalidateOnReconnect: active,
+    shouldRetryOnError: active,
+    errorRetryInterval: active ? ACTIVE_POLL_INTERVAL_MS : 0,
+  }
 }
-export interface RunsQuery {
-  charter?: string
-  search?: string
-  status?: DisplayStatus
-  page?: number
-  page_size?: number
-}
+
 function queryKey(pathname: string, query: Record<string, string | number | undefined>): string {
   const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query))
-    if (value !== undefined && value !== '') params.set(key, String(value))
+  for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
   const value = params.toString()
   return `${BASE}${pathname}${value ? `?${value}` : ''}`
 }
-export function useRuns(
-  query: RunsQuery = {},
-  config?: SWRConfiguration<PaginatedResponse<RunSummary>>
-) {
+
+export function useStats(config?: SWRConfiguration<DashboardStats>) { return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, config) }
+export interface RunsQuery { charter?: string; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
+export function useRuns(query: RunsQuery = {}, config?: SWRConfiguration<PaginatedResponse<RunSummary>>) {
   return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, {
     refreshInterval: (latest) => latest?.items.some((run) => run.status === 'starting' || run.status === 'running') ? ACTIVE_POLL_INTERVAL_MS : 0,
     ...config,
   })
 }
+
 export function useRunDetail(charter: string, runId: string, config?: SWRConfiguration<RunDetail>) {
-  const key = charter && runId ? `${BASE}/runs/${charter}/${runId}` : null
+  const key = charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}` : null
   return useSWR<RunDetail>(key, fetcher, {
-    refreshInterval: refreshWhileActive,
-    shouldRetryOnError: (error: Error) => error instanceof ApiError && error.status === 404,
     ...config,
+    refreshInterval: refreshWhileActive,
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    shouldRetryOnError: (error: Error) => error instanceof ApiError && error.status === 404,
   })
 }
-export function useCommitDetail(charter: string, runId: string, hash: string | null, worktree: number | null, config?: SWRConfiguration<CommitDetailEnvelope>) {
+
+export function useCommitDetail(charter: string, runId: string, hash: string | null, worktree: number | null, active = false, config?: SWRConfiguration<CommitDetailEnvelope>) {
   const valid = hash !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash) && Number.isInteger(worktree) && worktree !== null && worktree >= 0
   const key = valid ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits/${encodeURIComponent(hash)}?worktree=${worktree}` : null
-  return useSWR<CommitDetailEnvelope>(key, fetcher, config)
-}
-export interface RunCommitsQuery { page?: number; page_size?: number }
-export function useRunCommits(charter: string, runId: string, active = false, config?: SWRConfiguration<RunCommits> & RunCommitsQuery) {
-  const params = new URLSearchParams()
-  if (config?.page !== undefined) params.set('page', String(config.page))
-  if (config?.page_size !== undefined) params.set('page_size', String(config.page_size))
-  const query = params.toString()
-  const key = charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits${query ? `?${query}` : ''}` : null
-  return useSWR<RunCommits>(key, fetcher, activeConfig(active, config))
-}
-export function useRunInput(
-  charter: string,
-  runId: string,
-  config?: SWRConfiguration<{ content: string }>
-) {
-  return useSWR<{ content: string }>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/input` : null,
-    fetcher,
-    config
-  )
-}
-export function useRunOutput(
-  charter: string,
-  runId: string,
-  config?: SWRConfiguration<{ content: string }>
-) {
-  return useSWR<{ content: string }>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/output` : null,
-    fetcher,
-    config
-  )
-}
-function activeConfig<T>(active: boolean, config?: SWRConfiguration<T>): SWRConfiguration<T> {
-  return {
-    refreshInterval: active ? ACTIVE_POLL_INTERVAL_MS : 0,
-    shouldRetryOnError: active,
-    errorRetryInterval: ACTIVE_POLL_INTERVAL_MS,
-    revalidateOnFocus: active,
-    ...config,
-  }
-}
-export function useRunSession(
-  charter: string,
-  runId: string,
-  active = false,
-  config?: SWRConfiguration<SessionData>
-) {
-  return useSWR<SessionData>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/session` : null,
-    fetcher,
-    activeConfig(active, config)
-  )
-}
-export function useRunSessionMd(
-  charter: string,
-  runId: string,
-  file: 'blackboard' | 'info',
-  active = false,
-  config?: SWRConfiguration<{ content: string }>
-) {
-  return useSWR<{ content: string }>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/session/${file}` : null,
-    fetcher,
-    activeConfig(active, config)
-  )
-}
-export interface ChartersQuery {
-  page?: number
-  page_size?: number
-}
-export function useCharters(
-  query: ChartersQuery = {},
-  config?: SWRConfiguration<PaginatedResponse<CharterSummary>>
-) {
-  return useSWR<PaginatedResponse<CharterSummary>>(
-    queryKey('/charters', { ...query }),
-    fetcher,
-    config
-  )
-}
-export function useCharterDetail(name: string, config?: SWRConfiguration<CharterDetail>) {
-  return useSWR<CharterDetail>(name ? `${BASE}/charters/${name}` : null, fetcher, config)
-}
-export function useAgentDetail(name: string | null, config?: SWRConfiguration<AgentDefinition>) {
-  return useSWR<AgentDefinition>(name ? `${BASE}/agents/${name}` : null, fetcher, config)
-}
-export function useRunCharterYaml(
-  charter: string,
-  runId: string,
-  config?: SWRConfiguration<{ content: string; commit: string | null; isHistorical: boolean }>
-) {
-  return useSWR<{ content: string; commit: string | null; isHistorical: boolean }>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/charter-yaml` : null,
-    fetcher,
-    config
-  )
-}
-export function useRunTasks(
-  charter: string,
-  runId: string,
-  active = false,
-  config?: SWRConfiguration<TaskLedger>
-) {
-  return useSWR<TaskLedger>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/tasks` : null,
-    fetcher,
-    activeConfig(active, config)
-  )
-}
-export function useCharterStepStats(
-  charter: string,
-  config?: SWRConfiguration<CharterStats>
-) {
-  return useSWR<CharterStats>(
-    charter ? `${BASE}/charters/${charter}/step-stats` : null,
-    fetcher,
-    config
-  )
-}
-export function useRunAgents(
-  charter: string,
-  runId: string,
-  active = false,
-  config?: SWRConfiguration<{ agents: AgentSession[] }>
-) {
-  return useSWR<{ agents: AgentSession[] }>(
-    charter && runId ? `${BASE}/runs/${charter}/${runId}/agents` : null,
-    fetcher,
-    activeConfig(active, config)
-  )
-}
-export function useRunAgent(
-  charter: string,
-  runId: string,
-  cname: string | null,
-  active = false,
-  config?: SWRConfiguration<AgentSession>
-) {
-  return useSWR<AgentSession>(
-    charter && runId && cname ? `${BASE}/runs/${charter}/${runId}/agents/${cname}` : null,
-    fetcher,
-    activeConfig(active, config)
-  )
+  return useSWR<CommitDetailEnvelope>(key, fetcher, activeConfig(active, config))
 }
 
-export function useModelStats(config?: SWRConfiguration<ModelStats>) {
-  return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, config)
+export interface RunCommitsQuery { page?: number; page_size?: number }
+type RunCommitsConfig = SWRConfiguration<RunCommits>
+function splitCommitsOptions(value?: RunCommitsQuery | RunCommitsConfig, config?: RunCommitsConfig): { pagination: RunCommitsQuery; swr: RunCommitsConfig | undefined } {
+  if (!value) return { pagination: {}, swr: config }
+  const candidate = value as RunCommitsQuery & RunCommitsConfig
+  const pagination: RunCommitsQuery = { ...(candidate.page !== undefined ? { page: candidate.page } : {}), ...(candidate.page_size !== undefined ? { page_size: candidate.page_size } : {}) }
+  if (config) return { pagination, swr: config }
+  const rest = { ...candidate } as RunCommitsConfig & RunCommitsQuery
+  delete rest.page
+  delete rest.page_size
+  return { pagination, swr: rest as RunCommitsConfig }
 }
+export function useRunCommits(charter: string, runId: string, active = false, paginationOrConfig?: RunCommitsQuery | RunCommitsConfig, config?: RunCommitsConfig) {
+  const options = splitCommitsOptions(paginationOrConfig, config)
+  const params = new URLSearchParams()
+  if (options.pagination.page !== undefined) params.set('page', String(options.pagination.page))
+  if (options.pagination.page_size !== undefined) params.set('page_size', String(options.pagination.page_size))
+  const query = params.toString()
+  const key = charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits${query ? `?${query}` : ''}` : null
+  return useSWR<RunCommits>(key, fetcher, activeConfig(active, options.swr))
+}
+
+export function useRunInput(charter: string, runId: string, active = false, config?: SWRConfiguration<{ content: string }>) {
+  return useSWR<{ content: string }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/input` : null, fetcher, activeConfig(active, config))
+}
+export function useRunOutput(charter: string, runId: string, active = false, config?: SWRConfiguration<{ content: string }>) {
+  return useSWR<{ content: string }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/output` : null, fetcher, activeConfig(active, config))
+}
+export function useRunSession(charter: string, runId: string, active = false, config?: SWRConfiguration<SessionData>) {
+  return useSWR<SessionData>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/session` : null, fetcher, activeConfig(active, config))
+}
+export function useRunSessionMd(charter: string, runId: string, file: 'blackboard' | 'info', active = false, config?: SWRConfiguration<{ content: string }>) {
+  return useSWR<{ content: string }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/session/${file}` : null, fetcher, activeConfig(active, config))
+}
+export interface ChartersQuery { page?: number; page_size?: number }
+export function useCharters(query: ChartersQuery = {}, config?: SWRConfiguration<PaginatedResponse<CharterSummary>>) { return useSWR<PaginatedResponse<CharterSummary>>(queryKey('/charters', { ...query }), fetcher, config) }
+export function useCharterDetail(name: string, config?: SWRConfiguration<CharterDetail>) { return useSWR<CharterDetail>(name ? `${BASE}/charters/${encodeURIComponent(name)}` : null, fetcher, config) }
+export function useAgentDetail(name: string | null, active = false, config?: SWRConfiguration<AgentDefinition>) { return useSWR<AgentDefinition>(name ? `${BASE}/agents/${encodeURIComponent(name)}` : null, fetcher, activeConfig(active, config)) }
+export function useRunCharterYaml(charter: string, runId: string, active = false, config?: SWRConfiguration<{ content: string; commit: string | null; isHistorical: boolean }>) {
+  return useSWR<{ content: string; commit: string | null; isHistorical: boolean }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/charter-yaml` : null, fetcher, activeConfig(active, config))
+}
+export function useRunTasks(charter: string, runId: string, active = false, config?: SWRConfiguration<TaskLedger>) { return useSWR<TaskLedger>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/tasks` : null, fetcher, activeConfig(active, config)) }
+export function useCharterStepStats(charter: string, config?: SWRConfiguration<CharterStats>) { return useSWR<CharterStats>(charter ? `${BASE}/charters/${encodeURIComponent(charter)}/step-stats` : null, fetcher, config) }
+export function useRunAgents(charter: string, runId: string, active = false, config?: SWRConfiguration<{ agents: AgentSession[] }>) { return useSWR<{ agents: AgentSession[] }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents` : null, fetcher, activeConfig(active, config)) }
+export function useRunAgent(charter: string, runId: string, cname: string | null, active = false, config?: SWRConfiguration<AgentSession>) { return useSWR<AgentSession>(charter && runId && cname ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents/${encodeURIComponent(cname)}` : null, fetcher, activeConfig(active, config)) }
+export function useModelStats(config?: SWRConfiguration<ModelStats>) { return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, config) }

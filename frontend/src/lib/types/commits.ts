@@ -10,8 +10,26 @@ export interface CommitFileDetail { file: CommitFile; lines: DiffLine[]; diffTex
 export interface CommitDetail { charter: string; run_id: string; worktreeIndex: number; worktreePath: string | null; repoDir?: string | null; path?: string | null; source: 'live' | 'persisted'; inspectionSource?: CommitInspectionSource; header: CommitHeader; summary: ChangedFilesSummary; files: CommitFileDetail[]; uncommittedChanges: ChangeRecord[]; worktreePathDiagnostic?: string; pathDiagnostics?: PathDiagnostics }
 export type CommitDetailState = 'ok' | 'empty' | 'persisted-only' | 'worktree-unavailable' | 'missing-commit'
 export type CommitDetailEnvelope = (CommitDetail & { state: 'ok' | 'empty' }) | { state: 'persisted-only' | 'worktree-unavailable' | 'missing-commit'; source: 'persisted' | 'none'; inspectionSource: 'persisted'; message: string; header?: CommitHeader; charter?: string; run_id?: string; worktreeIndex?: number; worktreePath?: string | null; repoDir?: string | null; path?: string | null; worktreePathDiagnostic?: string; pathDiagnostics?: PathDiagnostics }
-export interface CommitRecord { hash: string; subject: string; provenance: CommitProvenance; contexts: CommitContext[] }
-export interface FlattenedCommit extends CommitRecord { worktreeIndex: number; worktreePath: string | null; worktreeSource: 'live' | 'persisted' }
+export interface CommitRecord { hash: string; subject: string; provenance: CommitProvenance; contexts: CommitContext[]; timestamp?: string | null }
+export interface CommitLocation {
+  worktreeIndex: number
+  path: string | null
+  repoDir: string | null
+  locationSource: 'live' | 'persisted'
+  worktreeSource: 'live' | 'persisted'
+  provenance: CommitProvenance
+  timestamp: string | null
+  branch?: string
+  kind?: string
+  member?: string
+}
+export interface FlattenedCommit extends CommitRecord {
+  worktreeIndex: number
+  worktreePath: string | null
+  worktreeSource: 'live' | 'persisted'
+  timestamp: string | null
+  locations: CommitLocation[]
+}
 export interface ChangeRecord { path: string; status: string }
 export type CommitState = 'ok' | 'empty' | 'unavailable' | 'degraded'
 export interface SafePathValue { value: string | null; reason?: string }

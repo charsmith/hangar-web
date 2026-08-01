@@ -66,4 +66,28 @@ describe('GitHub-like commit detail viewer', () => {
     expect(screen.getByText(/no files|empty/i)).toBeInTheDocument(); expect(screen.queryByText(/undefined|null@example/)).not.toBeInTheDocument()
   })
   it('provides a back control that invokes the callback', () => { const onBack = vi.fn(); render(<CommitDetailViewer detail={detail()} isLoading={false} onBack={onBack} />); fireEvent.click(screen.getByRole('button', { name: /back/i })); expect(onBack).toHaveBeenCalledOnce() })
+
+  it('renders a safe unavailable detail from an ApiError body without leaking raw JSON or rejected paths', () => {
+    const rejectedPath = '/secret/untrusted/worktree'
+    const body = {
+      state: 'worktree-unavailable', source: 'none', inspectionSource: 'persisted',
+      message: 'The retained worktree is unavailable.', charter: 'c', run_id: 'r', worktreeIndex: 2,
+      worktreePath: null, repoDir: null, path: rejectedPath,
+      worktreePathDiagnostic: 'missing',
+      pathDiagnostics: { path: { value: null, reason: 'untrusted' }, worktreePath: { value: null, reason: 'missing' }, repoDir: { value: null, reason: 'untrusted' } },
+      header: { ...detail().header, subject: 'Unavailable subject', provenance: 'branch' },
+    }
+    const error = Object.assign(new Error('request failed'), { status: 503, body })
+    const onBack = vi.fn()
+    render(<CommitDetailViewer isLoading={false} error={error} onBack={onBack} />)
+    expect(screen.getByRole('heading', { name: /diff unavailable/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /back/i })).toBeInTheDocument()
+    expect(screen.getByText(sha)).toBeInTheDocument()
+    expect(screen.getByText('Unavailable subject')).toBeInTheDocument()
+    expect(screen.getByText(/branch/)).toBeInTheDocument()
+    expect(screen.getByText(/persisted/)).toBeInTheDocument()
+    expect(screen.getByText(/missing|untrusted/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(rejectedPath)
+    expect(document.body.textContent).not.toContain(JSON.stringify(body))
+  })
 })
