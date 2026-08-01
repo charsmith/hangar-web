@@ -13,7 +13,7 @@ describe('commits API route', () => {
   it('awaits Promise params and returns the exact non-paginated envelope', async () => {
     const payload = { worktrees: [{ path: '/repo', commits: [] }], status: 'complete' }; getRunCommits.mockResolvedValue(payload)
     const { response, body } = await invoke()
-    expect(response.status).toBe(200); expect(body).toEqual({ data: payload }); expect(getRunCommits).toHaveBeenCalledWith('team', 'run')
+    expect(response.status).toBe(200); expect(body).toEqual(payload); expect(getRunCommits).toHaveBeenCalledWith('team', 'run')
     expect(body).not.toHaveProperty('items'); expect(body).not.toHaveProperty('total'); expect(body).not.toHaveProperty('page')
   })
   it.each([
