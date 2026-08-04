@@ -4,6 +4,7 @@ import path from 'path'
 import * as childProcess from 'child_process'
 import yaml from 'js-yaml'
 import matter from 'gray-matter'
+import type { RunSummary } from '../types/run'
 import type {
   AgentDefinition,
   CharterChainStep,
@@ -13,7 +14,7 @@ import type {
   CharterSummary,
   PaginatedCharters,
 } from '../types/charter'
-import { getCharterRuns, getSuccessContribution } from './runs'
+import { getGroupedRunSummaries, getSuccessContribution } from './runs'
 
 export type CatalogSource = 'hangar' | 'pi_agents'
 interface ParsedCharter {
@@ -167,8 +168,8 @@ export function resolveVisibleCharters(): CharterSourceRecord[] {
     return true
   })
 }
-function summary(record: CharterSourceRecord): CharterSummary {
-  const runs = getCharterRuns(record.name)
+function summary(record: CharterSourceRecord, groupedRuns: Map<string, RunSummary[]>): CharterSummary {
+  const runs = groupedRuns.get(record.name) ?? []
   const contribution = runs.map(getSuccessContribution).filter((item) => item.eligible)
   return {
     name: record.name,
@@ -182,8 +183,9 @@ function summary(record: CharterSourceRecord): CharterSummary {
   }
 }
 export function collectAllCharters(): CharterSummary[] {
+  const groupedRuns = getGroupedRunSummaries()
   return resolveVisibleCharters()
-    .map(summary)
+    .map((record) => summary(record, groupedRuns))
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 export function listCharters(): CharterSummary[] {
@@ -205,6 +207,7 @@ export function listChartersPage(
 export function getCharter(name: string): CharterDetail | null {
   const record = resolveVisibleCharters().find((item) => item.name === name)
   if (!record) return null
+  const groupedRuns = getGroupedRunSummaries()
   return {
     name: record.name,
     kind: record.parsed.kind,
@@ -214,7 +217,7 @@ export function getCharter(name: string): CharterDetail | null {
     members: record.parsed.members,
     steps: record.parsed.steps,
     filePath: record.readPath,
-    recentRuns: getCharterRuns(name).slice(0, 20),
+    recentRuns: (groupedRuns.get(name) ?? []).slice(0, 20),
   }
 }
 export function getCharterAtCommit(charterName: string, commit: string): string | null {

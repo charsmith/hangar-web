@@ -54,4 +54,19 @@ describe('SWRProvider', () => {
     const value = (SWRConfig as ReturnType<typeof vi.fn>).mock.calls[0][0].value
     expect(value.revalidateOnReconnect).toBe(false)
   })
+
+  it('disables global automatic retries so collection hooks cannot amplify refresh traffic', () => {
+    render(<SWRProvider><span>child</span></SWRProvider>)
+    const value = (SWRConfig as ReturnType<typeof vi.fn>).mock.calls[0][0].value
+    expect(value.shouldRetryOnError).toBe(false)
+  })
+
+  it('leaves per-run hooks able to override the global retry contract explicitly', () => {
+    render(<SWRProvider><span>child</span></SWRProvider>)
+    const value = (SWRConfig as ReturnType<typeof vi.fn>).mock.calls[0][0].value
+    expect(value.shouldRetryOnError).toBe(false)
+    // SWR merges hook-level options over this provider value; this assertion documents
+    // that the provider does not install a retry function that would defeat overrides.
+    expect(value.shouldRetryOnError).not.toEqual(expect.any(Function))
+  })
 })

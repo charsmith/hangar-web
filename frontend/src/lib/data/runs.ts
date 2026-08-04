@@ -2,7 +2,7 @@ import 'server-only'
 import fs from 'fs'
 import path from 'path'
 import { parseISO } from 'date-fns'
-import { resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
+import { assertSafeComponent, resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { isValidTimestamp } from '../utils/runTiming'
@@ -50,6 +50,60 @@ const OUTCOMES = new Set<ProducerOutcome>([
 ])
 const STEP_STATES = new Set(['pending', 'running', 'stopped', 'waiting', 'done', 'error'])
 const ACTIVE_THRESHOLD_MS = 45 * 60 * 1000
+export const RUN_SNAPSHOT_TTL_MS = 1_000
+export const ACTIVE_LIVE_COST_TTL_MS = 250
+const BOUNDED_SIGNATURE_LIMIT = 512
+
+export interface CollectedRun {
+  charter: string
+  runId: string
+  runDir: string
+  manifest: RunManifest
+  summary: RunSummary
+}
+
+interface RunCollectionCache {
+  root: string
+  charter?: string
+  createdAt: number
+  signature: string
+  signatureMode: 'metadata' | 'bounded'
+  records: CollectedRun[]
+  charterDirs: string[]
+  liveCostAt: Map<string, number>
+  grouped?: Map<string, RunSummary[]>
+  filtered?: Map<string, CollectedRun[]>
+}
+
+const collectionDiagnostics = {
+  traversals: 0,
+  summaryMaterializations: 0,
+  signatureChecks: 0,
+  signatureMode: 'metadata' as 'metadata' | 'bounded',
+}
+const runCollectionCaches = new Map<string, RunCollectionCache>()
+function collectionCacheKey(root: string, charter?: string): string {
+  return `${root}:${charter === undefined ? 'all' : `charter:${charter}`}`
+}
+
+export function clearRunCollectionCache(): void {
+  runCollectionCaches.clear()
+}
+export function getRunCollectionDiagnostics(): {
+  traversals: number
+  summaryMaterializations: number
+  signatureChecks: number
+  signatureMode: 'metadata' | 'bounded'
+} {
+  return { ...collectionDiagnostics }
+}
+export function resetRunCollectionDiagnostics(): void {
+  collectionDiagnostics.traversals = 0
+  collectionDiagnostics.summaryMaterializations = 0
+  collectionDiagnostics.signatureChecks = 0
+  collectionDiagnostics.signatureMode = 'metadata'
+  runCollectionCaches.clear()
+}
 
 export function getTeamsDir(): string {
   return process.env.AGENT_TEAMS_DIR ?? '/data/agent-teams'
@@ -150,6 +204,9 @@ function observedTeamCost(manifest: RunManifest, runDir: string): number | undef
     const parsed: unknown = JSON.parse(fs.readFileSync(sessionManifestPath, 'utf8'))
     if (isRecord(parsed) && Array.isArray(parsed.members)) sessionMembers = parsed.members as RunMember[]
   } catch { /* session manifest is optional */ }
+  // A run's root manifest is authoritative when the session manifest has not
+  // been written yet (common while a team is active).
+  if (!sessionMembers && manifest.members) sessionMembers = manifest.members
 
   const fallback = new Map<string, number>()
   for (const entry of manifest.usage?.per_agent ?? []) {
@@ -273,10 +330,11 @@ function resolveTargetDir(manifest: RunManifest, runDir: string): string | undef
 function normalizedCost(manifest: RunManifest): number | null {
   return manifest.kind === 'chain' ? manifest.cost : (manifest.usage?.total_cost ?? null)
 }
-function toSummary(manifest: RunManifest, runDir: string): RunSummary {
+function toSummary(manifest: RunManifest, runDir: string, collectionRunId = manifest.run_id): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
-  const observedCost = observedTeamCost(manifest, runDir)
+  const needsObservedCost = status === 'starting' || status === 'running' || status === 'failed' || status === 'killed'
+  const observedCost = needsObservedCost ? observedTeamCost(manifest, runDir) : undefined
   const cost =
     status === 'starting' || status === 'running'
       ? null
@@ -290,7 +348,7 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   // Compute taskProgress via getRunTaskLedger — handles V1, unversioned heuristics,
   // bare arrays, and stale-running normalisation consistently with the Tasks tab.
   let taskProgress: TaskProgress | undefined
-  const ledger = getRunTaskLedger(manifest.charter, manifest.run_id)
+  const ledger = getRunTaskLedger(manifest.charter, collectionRunId)
   if (ledger && ledger.subtasks.length > 0) {
     const progress = computeTaskProgress(ledger.subtasks)
     if (progress.total > 0) taskProgress = progress
@@ -320,42 +378,176 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   return result
 }
 
-export function collectAllRuns(): RunSummary[] {
-  const result: RunSummary[] = []
-  let charterNames: string[] = []
+function signatureModeFor(count?: number): 'metadata' | 'bounded' {
+  const requested = process.env.HANGAR_RUN_SIGNATURE_MODE
+  if (requested === 'bounded') return 'bounded'
+  return count !== undefined && count > BOUNDED_SIGNATURE_LIMIT ? 'bounded' : 'metadata'
+}
+
+function statSignature(filePath: string): string {
   try {
-    charterNames = fs.readdirSync(getTeamsDir())
+    const stat = fs.statSync(filePath)
+    return `${filePath}:${stat.mtimeMs}:${stat.size}:${stat.isDirectory() ? 'd' : 'f'}`
   } catch {
-    return result
+    return `${filePath}:missing`
+  }
+}
+
+function collectionSignature(cache: RunCollectionCache): string {
+  collectionDiagnostics.signatureChecks++
+  const parts = [statSignature(cache.root), statSignature(path.dirname(cache.root))]
+  for (const charterDir of cache.charterDirs) parts.push(statSignature(charterDir))
+  const records = cache.signatureMode === 'bounded'
+    ? cache.records.slice(0, BOUNDED_SIGNATURE_LIMIT)
+    : cache.records
+  for (const record of records) {
+    parts.push(statSignature(record.runDir))
+    const sessionDir = resolveSessionDir(record.runDir)
+    for (const file of ['manifest.json', 'coms.jsonl', 'blackboard.md', 'task-ledger.json'])
+      parts.push(statSignature(path.join(sessionDir, file)))
+    if (sessionDir !== record.runDir) parts.push(statSignature(path.join(record.runDir, 'manifest.json')))
+  }
+  return parts.join('|')
+}
+
+function collectRunSnapshot(root: string, selectedCharter?: string): RunCollectionCache {
+  collectionDiagnostics.traversals++
+  const records: CollectedRun[] = []
+  const charterDirs: string[] = []
+  let charterNames: string[] = []
+  if (selectedCharter !== undefined) {
+    try { assertSafeComponent(selectedCharter, 'charter'); charterNames = [selectedCharter] } catch { charterNames = [] }
+  } else {
+    try { charterNames = fs.readdirSync(root) } catch { charterNames = [] }
   }
   for (const charter of charterNames) {
-    const charterDir = path.join(getTeamsDir(), charter)
+    const charterDir = path.join(root, charter)
+    charterDirs.push(charterDir)
     let runNames: string[] = []
     try {
       if (!fs.statSync(charterDir).isDirectory()) continue
       runNames = fs.readdirSync(charterDir)
-    } catch {
-      continue
-    }
+    } catch { continue }
     for (const runName of runNames) {
       let runDir: string
-      try { runDir = resolveRunDir(getTeamsDir(), charter, runName) } catch { continue }
+      try { runDir = resolveRunDir(root, charter, runName) } catch { continue }
       const manifest = readRunManifest(runDir)
       const sameRun = manifest && manifest.charter === charter &&
         (manifest.run_id === runName || (/^\d+$/.test(manifest.run_id) && /^\d+$/.test(runName) && Number(manifest.run_id) === Number(runName)))
-      if (sameRun) result.push(toSummary(manifest, runDir))
+      if (!sameRun || !manifest) continue
+      collectionDiagnostics.summaryMaterializations++
+      records.push({ charter, runId: runName, runDir, manifest, summary: toSummary(manifest, runDir, runName) })
     }
   }
-  return result.sort((a, b) => {
-    const diff = Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)
-    return diff !== 0 ? diff : Date.parse(b.started) - Date.parse(a.started)
+  records.sort((a, b) => {
+    const diff = Date.parse(b.summary.lastActivityAt) - Date.parse(a.summary.lastActivityAt)
+    return diff !== 0 ? diff : Date.parse(b.summary.started) - Date.parse(a.summary.started)
   })
+  const effectiveMode = signatureModeFor(records.length)
+  const cache: RunCollectionCache = {
+    root,
+    ...(selectedCharter !== undefined ? { charter: selectedCharter } : {}),
+    createdAt: Date.now(),
+    signature: '',
+    signatureMode: effectiveMode,
+    records,
+    charterDirs,
+    liveCostAt: new Map(),
+    filtered: new Map(),
+  }
+  // toSummary evaluates live cost for active teams while materializing the
+  // snapshot. Mark those observations as fresh so the first cache handoff does
+  // not immediately reread every member JSONL file.
+  for (const record of records) {
+    if (record.manifest.kind === 'team' && isActiveStatus(record.summary.status) && record.summary.liveCost !== undefined)
+      cache.liveCostAt.set(record.runDir, cache.createdAt)
+  }
+  cache.signature = collectionSignature(cache)
+  collectionDiagnostics.signatureMode = effectiveMode
+  return cache
+}
+
+function refreshLiveCosts(cache: RunCollectionCache, now: number): void {
+  for (const record of cache.records) {
+    if (!isActiveStatus(record.summary.status) || record.manifest.kind !== 'team') continue
+    const previous = cache.liveCostAt.get(record.runDir)
+    if (previous !== undefined && now - previous < ACTIVE_LIVE_COST_TTL_MS) continue
+    const observed = observedTeamCost(record.manifest, record.runDir)
+    if (observed !== undefined) {
+      record.summary.liveCost = observed
+      record.summary.cost = null
+    }
+    cache.liveCostAt.set(record.runDir, now)
+  }
+}
+
+function getRunSnapshot(selectedCharter?: string): RunCollectionCache {
+  const root = getTeamsDir()
+  const now = Date.now()
+  const key = collectionCacheKey(root, selectedCharter)
+  const cached = runCollectionCaches.get(key)
+  if (cached) {
+    const signature = collectionSignature(cached)
+    if (signature === cached.signature && now - cached.createdAt < RUN_SNAPSHOT_TTL_MS) {
+      refreshLiveCosts(cached, now)
+      return cached
+    }
+  }
+  // A valid all-scope snapshot can satisfy a filtered request without another
+  // filesystem traversal. If it is absent/stale, collect only the selected
+  // charter rather than scanning every sibling charter.
+  if (selectedCharter !== undefined) {
+    const allKey = collectionCacheKey(root)
+    const all = runCollectionCaches.get(allKey)
+    if (all) {
+      const signature = collectionSignature(all)
+      if (signature === all.signature && now - all.createdAt < RUN_SNAPSHOT_TTL_MS) {
+        refreshLiveCosts(all, now)
+        return all
+      }
+    }
+  }
+  const snapshot = collectRunSnapshot(root, selectedCharter)
+  runCollectionCaches.set(key, snapshot)
+  refreshLiveCosts(snapshot, now)
+  return snapshot
+}
+
+function cloneValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+export function collectRunRecords(options: { charter?: string } = {}): CollectedRun[] {
+  const cache = getRunSnapshot(options.charter)
+  if (options.charter === undefined || cache.charter === options.charter) return cloneValue(cache.records)
+  const key = options.charter
+  const filtered = cache.filtered?.get(key) ?? cache.records.filter((record) => record.charter === key)
+  cache.filtered?.set(key, filtered)
+  return cloneValue(filtered)
+}
+
+export function getGroupedRunSummaries(): Map<string, RunSummary[]> {
+  const cache = getRunSnapshot()
+  if (!cache.grouped) {
+    cache.grouped = new Map<string, RunSummary[]>()
+    for (const record of cache.records) {
+      const runs = cache.grouped.get(record.charter) ?? []
+      runs.push(record.summary)
+      cache.grouped.set(record.charter, runs)
+    }
+  }
+  return cache.grouped
+}
+
+export function collectAllRuns(): RunSummary[] {
+  return cloneValue(getRunSnapshot().records.map((record) => record.summary))
 }
 export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<RunSummary> {
   const page = options.page ?? 1
   const pageSize = options.page_size ?? 50
-  let items = collectAllRuns()
-  if (options.charter) items = items.filter((run) => run.charter === options.charter)
+  let items = options.charter
+    ? collectRunRecords({ charter: options.charter }).map((record) => record.summary)
+    : collectAllRuns()
   if (options.status) items = items.filter((run) => run.status === options.status)
   if (options.search) {
     const query = options.search.toLowerCase()
@@ -405,7 +597,8 @@ export function getRunOutput(charter: string, runId: string): string | null {
 }
 
 export function getStats(): DashboardStats {
-  const all = collectAllRuns()
+  const groupedSummaries = getGroupedRunSummaries()
+  const all = cloneValue([...groupedSummaries.values()].flat())
   const eligible = all.map(getSuccessContribution).filter((item) => item.eligible)
   const successes = eligible.filter((item) => item.successful).length
   const now = new Date()
@@ -445,10 +638,10 @@ export function getStats(): DashboardStats {
     }
   }
   const cutoff = new Date(now.getTime() - 30 * 86400000)
-  const grouped = new Map<string, RunSummary[]>()
+  const recentByCharter = new Map<string, RunSummary[]>()
   for (const run of all.filter((item) => parseISO(item.started) >= cutoff))
-    grouped.set(run.charter, [...(grouped.get(run.charter) ?? []), run])
-  const runsByCharter: RunsByCharter[] = [...grouped]
+    recentByCharter.set(run.charter, [...(recentByCharter.get(run.charter) ?? []), run])
+  const runsByCharter: RunsByCharter[] = [...recentByCharter]
     .map(([charter, runs]) => {
       const contributions = runs.map(getSuccessContribution).filter((item) => item.eligible)
       return {
@@ -476,13 +669,42 @@ export function getStats(): DashboardStats {
   }
 }
 export function getCharterRuns(charterName: string): RunSummary[] {
-  return collectAllRuns().filter((run) => run.charter === charterName)
+  return cloneValue(getGroupedRunSummaries().get(charterName) ?? [])
 }
 export function getCharterRunCount(charterName: string): number {
   return getCharterRuns(charterName).length
 }
+
+/** Read only the selected charter for detail pages; sibling charter manifests are untouched. */
 export function getCharterLastRun(charterName: string): string | undefined {
-  return getCharterRuns(charterName)[0]?.lastActivityAt
+  try { assertSafeComponent(charterName, 'charter') } catch { return undefined }
+  const root = getTeamsDir()
+  const charterDir = path.join(root, charterName)
+  let runNames: string[]
+  try {
+    if (!fs.statSync(charterDir).isDirectory()) return undefined
+    runNames = fs.readdirSync(charterDir)
+  } catch { return undefined }
+  const candidates: Array<{ lastActivityAt: string; started: string }> = []
+  for (const runName of runNames) {
+    try {
+      const runDir = resolveRunDir(root, charterName, runName)
+      const manifest = readRunManifest(runDir)
+      if (!manifest || manifest.charter !== charterName) continue
+      if (manifest.run_id !== runName &&
+        !( /^\d+$/.test(manifest.run_id) && /^\d+$/.test(runName) && Number(manifest.run_id) === Number(runName))) continue
+      const activityMs = latestActivity(runDir)
+      candidates.push({
+        lastActivityAt: activityMs > 0 ? new Date(activityMs).toISOString() : manifest.started,
+        started: manifest.started,
+      })
+    } catch { /* ignore malformed/path-unsafe entries */ }
+  }
+  candidates.sort((a, b) => {
+    const diff = Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt)
+    return diff !== 0 ? diff : Date.parse(b.started) - Date.parse(a.started)
+  })
+  return candidates[0]?.lastActivityAt
 }
 
 export function getRunSession(charter: string, runId: string): SessionData | null {

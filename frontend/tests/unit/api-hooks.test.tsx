@@ -62,14 +62,14 @@ describe('typed SWR API polling contracts', () => {
     expect(useSWR.mock.calls.at(-1)?.[0]).toContain('page=3&page_size=100')
   })
 
-  it('preserves every run filter in the stable SWR key and polls only when returned runs are active', async () => {
+  it('preserves every run filter in the stable SWR key without installing a collection polling timer', async () => {
     const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
     api.useRuns({ page: 2, page_size: 25, charter: 'c', search: 'needle', status: 'running' })
     const [key, , config] = useSWR.mock.calls.at(-1)!
     expect(key).toContain('page=2'); expect(key).toContain('page_size=25')
     expect(key).toContain('charter=c'); expect(key).toContain('search=needle'); expect(key).toContain('status=running')
-    expect((config as { refreshInterval?: (data?: unknown) => number }).refreshInterval?.({ items: [{ status: 'running' }] })).toBe(5000)
-    expect((config as { refreshInterval?: (data?: unknown) => number }).refreshInterval?.({ items: [{ status: 'completed' }] })).toBe(0)
+    expect((config as { refreshInterval?: unknown }).refreshInterval).toBe(0)
+    expect((config as { refreshInterval?: unknown }).refreshInterval).not.toEqual(expect.any(Function))
   })
 
   it('builds an encoded full-hash commit detail key only when every selector is present', async () => {
@@ -136,6 +136,45 @@ describe('typed SWR API polling contracts', () => {
     const options = useSWR.mock.calls.at(-1)?.[2] as { refreshInterval: (latest?: unknown) => number; revalidateOnFocus?: boolean; revalidateOnReconnect?: boolean }
     expect(options.refreshInterval({ status: 'running', completed: '2026-01-01T00:00:00Z' })).toBe(0)
     expect(options.refreshInterval({ status: 'running', completed: 'not-a-date' })).toBe(5000)
+    expect(options.revalidateOnFocus).toBe(false)
+    expect(options.revalidateOnReconnect).toBe(false)
+  })
+
+  it('gives collection hooks one shared non-polling SWR contract with a one-second dedupe window', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    const collectionHooks = [api.useStats, api.useRuns, api.useCharters, api.useModelStats]
+    for (const hook of collectionHooks) {
+      useSWR.mockClear()
+      if (hook === api.useRuns) hook({})
+      else hook()
+      const options = useSWR.mock.calls.at(-1)?.[2] as Record<string, unknown>
+      expect(options).toMatchObject({
+        refreshInterval: 0,
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+        shouldRetryOnError: false,
+        errorRetryInterval: 0,
+        dedupingInterval: 1000,
+      })
+      expect(options.refreshInterval).not.toEqual(expect.any(Function))
+    }
+  })
+
+  it('does not create an active refresh timer for a runs collection containing active rows', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useRuns({ charter: 'c' })
+    const options = useSWR.mock.calls.at(-1)?.[2] as Record<string, unknown>
+    const refreshInterval = options.refreshInterval
+    expect(refreshInterval).toBe(0)
+    expect(refreshInterval).not.toEqual(expect.any(Function))
+  })
+
+  it('allows explicit collection options without re-enabling polling or retry amplification', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useStats({ refreshInterval: 30_000, shouldRetryOnError: true, revalidateOnFocus: true } as never)
+    const options = useSWR.mock.calls.at(-1)?.[2] as Record<string, unknown>
+    expect(options.refreshInterval).toBe(0)
+    expect(options.shouldRetryOnError).toBe(false)
     expect(options.revalidateOnFocus).toBe(false)
     expect(options.revalidateOnReconnect).toBe(false)
   })

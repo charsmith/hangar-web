@@ -66,6 +66,18 @@ function activeConfig<T>(active: boolean, config?: SWRConfiguration<T>): SWRConf
   }
 }
 
+function collectionConfig<T>(config?: SWRConfiguration<T>): SWRConfiguration<T> {
+  return {
+    ...config,
+    refreshInterval: 0,
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    shouldRetryOnError: false,
+    errorRetryInterval: 0,
+    dedupingInterval: 1_000,
+  }
+}
+
 function queryKey(pathname: string, query: Record<string, string | number | undefined>): string {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
@@ -73,13 +85,10 @@ function queryKey(pathname: string, query: Record<string, string | number | unde
   return `${BASE}${pathname}${value ? `?${value}` : ''}`
 }
 
-export function useStats(config?: SWRConfiguration<DashboardStats>) { return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, config) }
+export function useStats(config?: SWRConfiguration<DashboardStats>) { return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, collectionConfig(config)) }
 export interface RunsQuery { charter?: string; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
 export function useRuns(query: RunsQuery = {}, config?: SWRConfiguration<PaginatedResponse<RunSummary>>) {
-  return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, {
-    refreshInterval: (latest) => latest?.items.some((run) => run.status === 'starting' || run.status === 'running') ? ACTIVE_POLL_INTERVAL_MS : 0,
-    ...config,
-  })
+  return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, collectionConfig(config))
 }
 
 export function useRunDetail(charter: string, runId: string, config?: SWRConfiguration<RunDetail>) {
@@ -134,7 +143,7 @@ export function useRunSessionMd(charter: string, runId: string, file: 'blackboar
   return useSWR<{ content: string }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/session/${file}` : null, fetcher, activeConfig(active, config))
 }
 export interface ChartersQuery { page?: number; page_size?: number }
-export function useCharters(query: ChartersQuery = {}, config?: SWRConfiguration<PaginatedResponse<CharterSummary>>) { return useSWR<PaginatedResponse<CharterSummary>>(queryKey('/charters', { ...query }), fetcher, config) }
+export function useCharters(query: ChartersQuery = {}, config?: SWRConfiguration<PaginatedResponse<CharterSummary>>) { return useSWR<PaginatedResponse<CharterSummary>>(queryKey('/charters', { ...query }), fetcher, collectionConfig(config)) }
 export function useCharterDetail(name: string, config?: SWRConfiguration<CharterDetail>) { return useSWR<CharterDetail>(name ? `${BASE}/charters/${encodeURIComponent(name)}` : null, fetcher, config) }
 export function useAgentDetail(name: string | null, active = false, config?: SWRConfiguration<AgentDefinition>) { return useSWR<AgentDefinition>(name ? `${BASE}/agents/${encodeURIComponent(name)}` : null, fetcher, activeConfig(active, config)) }
 export function useRunCharterYaml(charter: string, runId: string, active = false, config?: SWRConfiguration<{ content: string; commit: string | null; isHistorical: boolean }>) {
@@ -144,4 +153,4 @@ export function useRunTasks(charter: string, runId: string, active = false, conf
 export function useCharterStepStats(charter: string, config?: SWRConfiguration<CharterStats>) { return useSWR<CharterStats>(charter ? `${BASE}/charters/${encodeURIComponent(charter)}/step-stats` : null, fetcher, config) }
 export function useRunAgents(charter: string, runId: string, active = false, config?: SWRConfiguration<{ agents: AgentSession[] }>) { return useSWR<{ agents: AgentSession[] }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents` : null, fetcher, activeConfig(active, config)) }
 export function useRunAgent(charter: string, runId: string, cname: string | null, active = false, config?: SWRConfiguration<AgentSession>) { return useSWR<AgentSession>(charter && runId && cname ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents/${encodeURIComponent(cname)}` : null, fetcher, activeConfig(active, config)) }
-export function useModelStats(config?: SWRConfiguration<ModelStats>) { return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, config) }
+export function useModelStats(config?: SWRConfiguration<ModelStats>) { return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, collectionConfig(config)) }

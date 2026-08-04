@@ -1,10 +1,7 @@
 import 'server-only'
-import fs from 'fs'
-import path from 'path'
 import { parseISO, isValid } from 'date-fns'
-import { resolveRunDir } from './pathSafety'
 import { normalizeModelName } from '../utils/normalizeModel'
-import { getTeamsDir, readRunManifest } from './runs'
+import { collectRunRecords } from './runs'
 import type { AgentUsage, ModelCostByDayEntry, ModelStats, ModelUsageStat } from '../types/run'
 
 interface ExtractedStats {
@@ -55,7 +52,6 @@ interface ModelBucket {
 }
 
 export function getModelStats(): ModelStats {
-  const teamsDir = getTeamsDir()
   const now = new Date()
   const utcMidnight = (date: Date): Date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
   const utcDate = (date: Date): string => date.toISOString().slice(0, 10)
@@ -102,29 +98,12 @@ export function getModelStats(): ModelStats {
     dayEntry.set(model, (dayEntry.get(model) ?? 0) + cost)
   }
 
-  // Walk filesystem
-  let charterNames: string[]
-  try {
-    charterNames = fs.readdirSync(teamsDir)
-  } catch {
-    charterNames = []
-  }
-
-  for (const charterName of charterNames) {
-    const charterDir = path.join(teamsDir, charterName)
-    let runNames: string[]
-    try {
-      if (!fs.statSync(charterDir).isDirectory()) continue
-      runNames = fs.readdirSync(charterDir)
-    } catch {
-      continue
-    }
-
-    for (const runName of runNames) {
-      let runDir: string
-      try { runDir = resolveRunDir(teamsDir, charterName, runName) } catch { continue }
-      const manifest = readRunManifest(runDir)
-      if (!manifest || manifest.charter !== charterName || manifest.run_id !== runName) continue
+  // Consume the shared run snapshot. Exact directory/run-id matching here is
+  // intentional: collection summaries retain numeric-equivalent legacy IDs,
+  // while model aggregation must not attribute a manifest from 1 to directory 001.
+  for (const record of collectRunRecords()) {
+      const { manifest } = record
+      if (manifest.charter !== record.charter || manifest.run_id !== record.runId) continue
 
       const startDate = parseISO(manifest.started)
       if (!isValid(startDate)) continue
@@ -161,7 +140,6 @@ export function getModelStats(): ModelStats {
           }
         }
       }
-    }
   }
 
   // Assemble models[]

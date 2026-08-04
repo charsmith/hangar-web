@@ -289,4 +289,43 @@ describe('RefreshProvider', () => {
       '/api/v0/runs-extra', '/api/v0/charters-extra', 'not-a-key',
     ]) expect(filterFn(key)).toBe(false)
   })
+
+  it('suppresses overlapping collection refreshes while the previous mutate promise is pending', async () => {
+    useStats.mockReturnValue({ data: { activeRuns: 1 } })
+    let resolve!: () => void
+    const pending = new Promise<void>((r) => { resolve = r })
+    mockMutate.mockReturnValue(pending)
+    render(<RefreshProvider><span /></RefreshProvider>)
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS * 3) })
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    await act(async () => { resolve(); await pending })
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+    expect(mockMutate).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the in-flight guard when mutate rejects and retries at the next cadence', async () => {
+    useStats.mockReturnValue({ data: { activeRuns: 1 } })
+    let reject!: (reason?: unknown) => void
+    const pending = new Promise<void>((_, r) => { reject = r })
+    mockMutate.mockReturnValueOnce(pending).mockReturnValueOnce(Promise.resolve())
+    render(<RefreshProvider><span /></RefreshProvider>)
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+    await act(async () => { reject(new Error('temporary failure')); await expect(pending).rejects.toThrow('temporary failure') })
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+    expect(mockMutate).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not refresh after unmount even when a prior collection request resolves later', async () => {
+    useStats.mockReturnValue({ data: { activeRuns: 1 } })
+    let resolve!: () => void
+    const pending = new Promise<void>((r) => { resolve = r })
+    mockMutate.mockReturnValue(pending)
+    const { unmount } = render(<RefreshProvider><span /></RefreshProvider>)
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS) })
+    unmount()
+    await act(async () => { resolve(); await pending })
+    act(() => { vi.advanceTimersByTime(ACTIVE_MS * 3) })
+    expect(mockMutate).toHaveBeenCalledTimes(1)
+  })
 })
