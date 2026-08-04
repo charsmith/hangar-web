@@ -141,8 +141,8 @@ export function readRunManifest(runDir: string): RunManifest | null {
   const current = readManifest(path.join(runDir, 'session', 'manifest.json'))
   return current ?? readManifest(path.join(runDir, 'manifest.json'))
 }
-function liveCost(manifest: RunManifest, status: DisplayStatus, runDir: string): number | undefined {
-  if (manifest.kind !== 'team' || !isActiveStatus(status)) return undefined
+function observedTeamCost(manifest: RunManifest, runDir: string): number | undefined {
+  if (manifest.kind !== 'team') return undefined
   const sessionDir = resolveSessionDir(runDir)
   const sessionManifestPath = path.join(sessionDir, 'manifest.json')
   let sessionMembers: RunMember[] | null = null
@@ -276,6 +276,13 @@ function normalizedCost(manifest: RunManifest): number | null {
 function toSummary(manifest: RunManifest, runDir: string): RunSummary {
   const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
+  const observedCost = observedTeamCost(manifest, runDir)
+  const cost =
+    status === 'starting' || status === 'running'
+      ? null
+      : status === 'failed' || status === 'killed'
+        ? observedCost ?? normalizedCost(manifest)
+        : normalizedCost(manifest)
   const timing = resolveActualRunTiming(manifest.started, completed)
   const activityMs = latestActivity(runDir)
   const lastActivityAt = activityMs > 0 ? new Date(activityMs).toISOString() : manifest.started
@@ -301,8 +308,8 @@ function toSummary(manifest: RunManifest, runDir: string): RunSummary {
     ...(manifest.kind === 'team' && manifest.team_state ? { team_state: manifest.team_state } : {}),
     status,
     result: resolveRunResult(manifest.outcome, status),
-    cost: status === 'starting' || status === 'running' ? null : normalizedCost(manifest),
-    ...(liveCost(manifest, status, runDir) !== undefined ? { liveCost: liveCost(manifest, status, runDir) } : {}),
+    cost,
+    ...(isActiveStatus(status) && observedCost !== undefined ? { liveCost: observedCost } : {}),
     ...(timing.durationMs !== null
       ? { durationMs: timing.durationMs }
       : {}),

@@ -44,6 +44,29 @@ function listItems(value: unknown): Record<string, unknown>[] {
   return (result.items ?? result) as Record<string, unknown>[]
 }
 
+function usageLine(total: number): string {
+  return JSON.stringify({ type: 'message', message: { role: 'assistant', usage: { cost: { total } } } })
+}
+
+function writeSession(
+  rootDir: string,
+  charter: string,
+  runId: string,
+  members: Array<{ cname: string; agent: string; session_file: string }>,
+  files: Record<string, string>
+): void {
+  const dir = path.join(rootDir, charter, runId, 'session')
+  fs.mkdirSync(dir, { recursive: true })
+  const rootManifestPath = path.join(rootDir, charter, runId, 'manifest.json')
+  const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, 'utf8')) as Record<string, unknown>
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...rootManifest, members }))
+  for (const [name, contents] of Object.entries(files)) {
+    const file = path.join(dir, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, contents)
+  }
+}
+
 describe('charter and agent producer-compatible resolution', () => {
   it('uses Hangar before pi_agents for both public list and detail', async () => {
     const { listCharters, getCharter } = await data()
@@ -215,5 +238,51 @@ describe('charter and agent producer-compatible resolution', () => {
     expect(git.execFileSync.mock.calls[0]?.[1]).toEqual(
       expect.arrayContaining(['rev-parse', '--show-toplevel'])
     )
+  })
+
+  it('includes active liveCost and failed/killed canonical costs in CharterDetail.recentRuns', async () => {
+    const runRoot = process.env.AGENT_TEAMS_DIR!
+    const manifest = (runId: string, teamState: 'starting' | 'failed' | 'killed', totalCost?: number) => ({
+      charter: 'duplicate', kind: 'team', run_id: runId, task: runId,
+      workDir: '/tmp', started: '2026-07-11T00:00:00Z', completed: null,
+      outcome: teamState === 'starting' ? 'running' : 'error', team_state: teamState,
+      usage: totalCost === undefined ? { per_agent: [] } : { total_cost: totalCost, per_agent: [] },
+    })
+    writeManifest(runRoot, 'duplicate', 'active-history', manifest('active-history', 'starting', 20), false)
+    writeSession(runRoot, 'duplicate', 'active-history', [{ cname: 'worker', agent: 'worker', session_file: 'worker.jsonl' }], { 'worker.jsonl': usageLine(2.5) })
+    writeManifest(runRoot, 'duplicate', 'failed-history', manifest('failed-history', 'failed'), false)
+    writeSession(runRoot, 'duplicate', 'failed-history', [{ cname: 'worker', agent: 'worker', session_file: 'worker.jsonl' }], { 'worker.jsonl': usageLine(3.5) })
+    writeManifest(runRoot, 'duplicate', 'killed-history', manifest('killed-history', 'killed'), false)
+    writeSession(runRoot, 'duplicate', 'killed-history', [{ cname: 'worker', agent: 'worker', session_file: 'worker.jsonl' }], { 'worker.jsonl': usageLine(4.5) })
+    const { getCharter } = await data()
+    const detail = getCharter('duplicate') as { recentRuns?: Array<Record<string, unknown>> }
+    const recentRuns = detail.recentRuns ?? []
+    expect(recentRuns.find((run) => run.run_id === 'active-history')).toMatchObject({ status: 'starting', cost: null, liveCost: 2.5 })
+    expect(recentRuns.find((run) => run.run_id === 'failed-history')).toMatchObject({ status: 'failed', result: 'failure', cost: 3.5 })
+    expect(recentRuns.find((run) => run.run_id === 'killed-history')).toMatchObject({ status: 'killed', result: 'failure', cost: 4.5 })
+    expect(recentRuns.find((run) => run.run_id === 'failed-history')).not.toHaveProperty('liveCost')
+    expect(recentRuns.find((run) => run.run_id === 'killed-history')).not.toHaveProperty('liveCost')
+  })
+
+  it('includes normalized fallback costs for failed/killed recent runs when sessions are unusable', async () => {
+    const runRoot = process.env.AGENT_TEAMS_DIR!
+    const manifest = (runId: string, teamState: 'failed' | 'killed', totalCost: number) => ({
+      charter: 'duplicate', kind: 'team', run_id: runId, task: runId,
+      workDir: '/tmp', started: '2026-07-11T00:00:00Z', completed: null,
+      outcome: 'error', team_state: teamState, usage: { total_cost: totalCost, per_agent: [] },
+    })
+    writeManifest(runRoot, 'duplicate', 'fallback-missing', manifest('fallback-missing', 'failed', 6), false)
+    writeManifest(runRoot, 'duplicate', 'fallback-malformed', manifest('fallback-malformed', 'killed', 7), false)
+    writeSession(runRoot, 'duplicate', 'fallback-malformed', [{ cname: 'worker', agent: 'worker', session_file: 'worker.jsonl' }], { 'worker.jsonl': '{bad-json' })
+    writeManifest(runRoot, 'duplicate', 'fallback-unsafe', manifest('fallback-unsafe', 'failed', 0), false)
+    writeSession(runRoot, 'duplicate', 'fallback-unsafe', [{ cname: 'worker', agent: 'worker', session_file: '../outside.jsonl' }], {})
+    const { getCharter } = await data()
+    const detail = getCharter('duplicate') as { recentRuns?: Array<Record<string, unknown>> }
+    const recentRuns = detail.recentRuns ?? []
+    expect(recentRuns.find((run) => run.run_id === 'fallback-missing')).toMatchObject({ status: 'failed', cost: 6 })
+    expect(recentRuns.find((run) => run.run_id === 'fallback-malformed')).toMatchObject({ status: 'killed', cost: 7 })
+    expect(recentRuns.find((run) => run.run_id === 'fallback-unsafe')).toMatchObject({ status: 'failed', cost: 0 })
+    for (const runId of ['fallback-missing', 'fallback-malformed', 'fallback-unsafe'])
+      expect(recentRuns.find((run) => run.run_id === runId)).not.toHaveProperty('liveCost')
   })
 })

@@ -173,8 +173,10 @@ export default function CharterDetailPage({ params }: PageProps) {
                 </tr>
               </thead>
               <tbody>
-                {charter.recentRuns.map((run) => (
-                  <tr
+                {charter.recentRuns.map((run) => {
+                  const displayCost = run.liveCost ?? run.cost
+                  return (
+                    <tr
                     key={run.run_id}
                     className="border-b border-[oklch(0.18_0.010_250)] last:border-0 hover:bg-[oklch(0.15_0.010_250)] transition-colors"
                   >
@@ -201,8 +203,8 @@ export default function CharterDetailPage({ params }: PageProps) {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      {run.cost != null ? (
-                        <CostDisplay cost={run.cost} />
+                      {displayCost != null ? (
+                        <CostDisplay cost={displayCost} live={run.liveCost !== undefined} />
                       ) : (
                         <span className="text-[oklch(0.40_0.010_250)] text-sm">—</span>
                       )}
@@ -216,8 +218,9 @@ export default function CharterDetailPage({ params }: PageProps) {
                         started {formatDistanceToNow(new Date(run.started), { addSuffix: true })}
                       </div></>
                     </td>
-                  </tr>
-                ))}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
