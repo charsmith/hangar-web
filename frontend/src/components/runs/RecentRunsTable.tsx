@@ -70,6 +70,12 @@ export function RecentRunsTable() {
                     <div className="text-[oklch(0.40_0.010_250)] font-mono text-xs mt-0.5">
                       {shortRunId(run.run_id)}
                     </div>
+                    <Link
+                      href={run.project == null ? '/runs?project=__none__' : `/runs?project=${encodeURIComponent(run.project)}`}
+                      className="mt-1 inline-block text-[10px] text-[oklch(0.70_0.12_250)] hover:underline"
+                    >
+                      {run.project ?? 'Unassigned'}
+                    </Link>
                   </td>
                   <td className="px-4 py-3 max-w-xs">
                     <Link

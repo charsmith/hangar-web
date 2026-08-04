@@ -46,12 +46,33 @@ export function GET(req: NextRequest): NextResponse {
       if (page === null || pageSize === null)
         return NextResponse.json({ error: 'Invalid pagination' }, { status: 400 })
     }
-    const charter = params.get('charter') ?? undefined
+    const charterValues = params.getAll('charter')
+    if (charterValues.length > 1)
+      return NextResponse.json({ error: 'Invalid charter' }, { status: 400 })
+    const charter = charterValues[0]
     if (charter !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(charter))
       return NextResponse.json({ error: 'Invalid charter' }, { status: 400 })
-    const search = params.get('search') ?? undefined
+    const searchValues = params.getAll('search')
+    if (searchValues.length > 1)
+      return NextResponse.json({ error: 'Invalid search' }, { status: 400 })
+    const search = searchValues[0]
     if (search !== undefined && search.length > 200) return NextResponse.json({ error: 'Invalid search' }, { status: 400 })
-    const statusValue = params.has('status') ? params.get('status') : params.get('outcome')
+    const projectValues = params.getAll('project')
+    if (projectValues.length > 1)
+      return NextResponse.json({ error: 'Invalid project' }, { status: 400 })
+    let project: string | null | undefined
+    if (projectValues.length === 1) {
+      const value = projectValues[0]
+      if (value === '__none__') project = null
+      else if (!value || value === '.' || value === '..' || value.length > 255 || /[\u0000-\u001f\u007f\\/]/.test(value))
+        return NextResponse.json({ error: 'Invalid project' }, { status: 400 })
+      else project = value
+    }
+    const statusValues = params.getAll('status')
+    const outcomeValues = params.getAll('outcome')
+    if (statusValues.length > 1 || outcomeValues.length > 1)
+      return NextResponse.json({ error: 'Invalid status' }, { status: 400 })
+    const statusValue = statusValues.length === 1 ? statusValues[0] : outcomeValues.length === 1 ? outcomeValues[0] : null
     if (statusValue !== null && !STATUSES.has(statusValue as DisplayStatus))
       return NextResponse.json({ error: 'Invalid status' }, { status: 400 })
     return NextResponse.json(
@@ -59,6 +80,7 @@ export function GET(req: NextRequest): NextResponse {
         page,
         page_size: pageSize,
         charter,
+        project,
         search,
         status: statusValue as DisplayStatus | undefined,
       })

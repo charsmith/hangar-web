@@ -22,6 +22,7 @@ import type {
   RunManifest,
   RunMember,
   RunResult,
+  ProjectSummary,
   RunSummary,
   RunsByCharter,
   RunsByDay,
@@ -309,24 +310,39 @@ export function getSuccessContribution(run: Pick<RunSummary, 'status' | 'result'
   return { eligible, successful: eligible && run.result === 'success' }
 }
 
-function resolveTargetDir(manifest: RunManifest, runDir: string): string | undefined {
-  const worktrees = manifest.worktrees ?? []
-  const selected =
-    worktrees.find((item) => item.kind === 'target' && item.repoDir) ??
-    worktrees.find((item) => item.kind === 'shared' && item.repoDir) ??
-    worktrees.find((item) => item.repoDir)
-  if (selected?.repoDir) return path.basename(selected.repoDir)
+function normalizeProjectCandidate(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  // Metadata may come from Windows or POSIX producers. Normalize separators
+  // before taking a POSIX basename, and ignore trailing separators.
+  const normalized = value.trim().replace(/\\/g, '/').replace(/\/+$/g, '')
+  const name = normalized ? path.posix.basename(normalized) : ''
+  if (!name || name === '.' || name === '..' || name === '__none__' || name.length > 255) return undefined
+  if ([...name].some((character) => character.charCodeAt(0) <= 31 || character.charCodeAt(0) === 127)) return undefined
+  return name
+}
+
+/** Resolve a project only from explicit target metadata, never from workDir or run IDs. */
+function resolveProject(manifest: RunManifest, runDir: string): string | undefined {
+  const worktrees: unknown[] = Array.isArray(manifest.worktrees) ? manifest.worktrees : []
+  const records = worktrees.filter(isRecord)
+  const candidates = [
+    ...records.filter((item) => item.kind === 'target').map((item) => item.repoDir),
+    ...records.filter((item) => item.kind === 'shared').map((item) => item.repoDir),
+    ...records.filter((item) => item.kind !== 'target' && item.kind !== 'shared').map((item) => item.repoDir),
+  ]
+  for (const candidate of candidates) {
+    const project = normalizeProjectCandidate(candidate)
+    if (project !== undefined) return project
+  }
   try {
-    const launch = JSON.parse(
-      fs.readFileSync(path.join(runDir, 'session', 'launch.json'), 'utf8')
-    ) as unknown
-    if (isRecord(launch) && (launch.target_dir === null || typeof launch.target_dir === 'string'))
-      return launch.target_dir === null ? undefined : path.basename(launch.target_dir)
+    const launch = JSON.parse(fs.readFileSync(path.join(runDir, 'session', 'launch.json'), 'utf8')) as unknown
+    if (isRecord(launch)) return normalizeProjectCandidate(launch.target_dir)
   } catch {
     /* optional */
   }
   return undefined
 }
+
 function normalizedCost(manifest: RunManifest): number | null {
   return manifest.kind === 'chain' ? manifest.cost : (manifest.usage?.total_cost ?? null)
 }
@@ -354,6 +370,7 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
     if (progress.total > 0) taskProgress = progress
   }
 
+  const project = resolveProject(manifest, runDir)
   const result: RunSummary = {
     charter: manifest.charter,
     kind: manifest.kind,
@@ -368,11 +385,9 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
     result: resolveRunResult(manifest.outcome, status),
     cost,
     ...(isActiveStatus(status) && observedCost !== undefined ? { liveCost: observedCost } : {}),
-    ...(timing.durationMs !== null
-      ? { durationMs: timing.durationMs }
-      : {}),
+    ...(timing.durationMs !== null ? { durationMs: timing.durationMs } : {}),
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
-    targetDir: resolveTargetDir(manifest, runDir),
+    ...(project !== undefined ? { project, targetDir: project } : {}),
   }
   if (taskProgress !== undefined) result.taskProgress = taskProgress
   return result
@@ -403,7 +418,7 @@ function collectionSignature(cache: RunCollectionCache): string {
   for (const record of records) {
     parts.push(statSignature(record.runDir))
     const sessionDir = resolveSessionDir(record.runDir)
-    for (const file of ['manifest.json', 'coms.jsonl', 'blackboard.md', 'task-ledger.json'])
+    for (const file of ['manifest.json', 'coms.jsonl', 'blackboard.md', 'task-ledger.json', 'launch.json'])
       parts.push(statSignature(path.join(sessionDir, file)))
     if (sessionDir !== record.runDir) parts.push(statSignature(path.join(record.runDir, 'manifest.json')))
   }
@@ -548,14 +563,17 @@ export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<R
   let items = options.charter
     ? collectRunRecords({ charter: options.charter }).map((record) => record.summary)
     : collectAllRuns()
+  if (options.project !== undefined) {
+    items = items.filter((run) => options.project === null ? run.project === undefined : run.project === options.project)
+  }
   if (options.status) items = items.filter((run) => run.status === options.status)
   if (options.search) {
     const query = options.search.toLowerCase()
-    items = items.filter(
-      (run) =>
-        run.task.toLowerCase().includes(query) ||
-        run.run_id.toLowerCase().includes(query) ||
-        run.charter.toLowerCase().includes(query)
+    items = items.filter((run) =>
+      run.task.toLowerCase().includes(query) ||
+      run.run_id.toLowerCase().includes(query) ||
+      run.charter.toLowerCase().includes(query) ||
+      (run.project ?? 'Unassigned').toLowerCase().includes(query)
     )
   }
   const total = items.length
@@ -565,6 +583,49 @@ export function listRunsPage(options: ListRunsOptions = {}): PaginatedResponse<R
     page,
     page_size: pageSize,
   }
+}
+
+function validStarted(value: string): Date | undefined {
+  if (!isValidTimestamp(value)) return undefined
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date : undefined
+}
+
+/** Aggregate project rows from the already collected run snapshot. */
+export function listProjectsPage(options: { page?: number; page_size?: number } = {}): PaginatedResponse<ProjectSummary> {
+  const page = options.page ?? 1
+  const pageSize = options.page_size ?? 50
+  const records = getRunSnapshot().records
+  const groups = new Map<string | null, { runs: RunSummary[]; latest?: Date }>()
+  for (const record of records) {
+    const project = record.summary.project ?? null
+    const group = groups.get(project) ?? { runs: [] }
+    group.runs.push(record.summary)
+    const started = validStarted(record.summary.started)
+    if (started && (!group.latest || started.getTime() > group.latest.getTime())) group.latest = started
+    groups.set(project, group)
+  }
+  const items: ProjectSummary[] = [...groups].map(([project, group]) => {
+    const contributions = group.runs.map(getSuccessContribution).filter((entry) => entry.eligible)
+    const summary: ProjectSummary = {
+      project,
+      runCount: group.runs.length,
+      activeRuns: group.runs.filter((run) => isActiveStatus(run.status)).length,
+      successRate: contributions.length
+        ? (contributions.filter((entry) => entry.successful).length * 100) / contributions.length
+        : 0,
+    }
+    if (group.latest) summary.lastRun = group.latest.toISOString()
+    return summary
+  }).sort((a, b) => {
+    const count = b.runCount - a.runCount
+    if (count !== 0) return count
+    if (a.project === null) return 1
+    if (b.project === null) return -1
+    return a.project.localeCompare(b.project)
+  })
+  const total = items.length
+  return { items: cloneValue(items.slice((page - 1) * pageSize, page * pageSize)), total, page, page_size: pageSize }
 }
 export const listRuns = listRunsPage
 

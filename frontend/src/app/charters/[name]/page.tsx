@@ -187,6 +187,9 @@ export default function CharterDetailPage({ params }: PageProps) {
                       >
                         {shortRunId(run.run_id)}
                       </Link>
+                      <Link href={run.project == null ? '/runs?project=__none__' : `/runs?project=${encodeURIComponent(run.project)}`} className="mt-1 block text-[10px] text-[oklch(0.65_0.20_250)] hover:underline">
+                        {run.project ?? 'Unassigned'}
+                      </Link>
                     </td>
                     <td className="px-4 py-3 max-w-xs">
                       <Link

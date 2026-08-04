@@ -179,6 +179,8 @@ export interface TaskProgress {
 export interface RunSummary extends DerivedRunBase {
   memberCount?: number
   taskProgress?: TaskProgress
+  /** Normalized project label derived from target metadata. Omitted when unassigned. */
+  project?: string
 }
 export type TeamRunDetail = TeamRunManifest & DerivedRunBase
 export type ChainRunDetail = ChainRunManifest & DerivedRunBase
@@ -192,10 +194,19 @@ export interface PaginatedResponse<T> {
 export type PaginatedRuns = PaginatedResponse<RunSummary>
 export interface ListRunsOptions {
   charter?: string
+  project?: string | null
   page?: number
   page_size?: number
   search?: string
   status?: DisplayStatus
+}
+
+export interface ProjectSummary {
+  project: string | null
+  runCount: number
+  activeRuns: number
+  successRate: number
+  lastRun?: string
 }
 
 export interface DashboardStats {

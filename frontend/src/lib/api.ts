@@ -1,6 +1,6 @@
 'use client'
 import useSWR, { type SWRConfiguration } from 'swr'
-import type { DashboardStats, DisplayStatus, ModelStats, PaginatedResponse, RunDetail, RunSummary, SessionData } from './types/run'
+import type { DashboardStats, DisplayStatus, ModelStats, PaginatedResponse, ProjectSummary, RunDetail, RunSummary, SessionData } from './types/run'
 import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
@@ -78,15 +78,18 @@ function collectionConfig<T>(config?: SWRConfiguration<T>): SWRConfiguration<T> 
   }
 }
 
-function queryKey(pathname: string, query: Record<string, string | number | undefined>): string {
+function queryKey(pathname: string, query: Record<string, string | number | null | undefined>): string {
   const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === '') continue
+    params.set(key, value === null ? '__none__' : String(value))
+  }
   const value = params.toString()
   return `${BASE}${pathname}${value ? `?${value}` : ''}`
 }
 
 export function useStats(config?: SWRConfiguration<DashboardStats>) { return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, collectionConfig(config)) }
-export interface RunsQuery { charter?: string; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
+export interface RunsQuery { charter?: string; project?: string | null; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
 export function useRuns(query: RunsQuery = {}, config?: SWRConfiguration<PaginatedResponse<RunSummary>>) {
   return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, collectionConfig(config))
 }
@@ -144,6 +147,10 @@ export function useRunSessionMd(charter: string, runId: string, file: 'blackboar
 }
 export interface ChartersQuery { page?: number; page_size?: number }
 export function useCharters(query: ChartersQuery = {}, config?: SWRConfiguration<PaginatedResponse<CharterSummary>>) { return useSWR<PaginatedResponse<CharterSummary>>(queryKey('/charters', { ...query }), fetcher, collectionConfig(config)) }
+export interface ProjectsQuery { page?: number; page_size?: number }
+export function useProjects(query: ProjectsQuery = {}, config?: SWRConfiguration<PaginatedResponse<ProjectSummary>>) {
+  return useSWR<PaginatedResponse<ProjectSummary>>(queryKey('/projects', { ...query }), fetcher, collectionConfig(config))
+}
 export function useCharterDetail(name: string, config?: SWRConfiguration<CharterDetail>) { return useSWR<CharterDetail>(name ? `${BASE}/charters/${encodeURIComponent(name)}` : null, fetcher, config) }
 export function useAgentDetail(name: string | null, active = false, config?: SWRConfiguration<AgentDefinition>) { return useSWR<AgentDefinition>(name ? `${BASE}/agents/${encodeURIComponent(name)}` : null, fetcher, activeConfig(active, config)) }
 export function useRunCharterYaml(charter: string, runId: string, active = false, config?: SWRConfiguration<{ content: string; commit: string | null; isHistorical: boolean }>) {
