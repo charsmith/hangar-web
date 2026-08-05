@@ -2,11 +2,13 @@
 
 import { useState } from 'react'
 import { useModelStats } from '@/lib/api'
+import type { ModelStats } from '@/lib/types/run'
 import { Skeleton } from '@/components/ui/SkeletonCard'
 import { CostByModelDonutChart } from '@/components/charts/CostByModelDonutChart'
 import { CostByModelStackedChart } from '@/components/charts/CostByModelStackedChart'
 import { formatCost } from '@/lib/utils'
-import type { ModelUsageStat } from '@/lib/types/run'
+import type { DashboardWindow, ModelUsageStat } from '@/lib/types/run'
+import { hasModelDailyCost } from '@/lib/utils/dashboardWindow'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -33,14 +35,12 @@ const OTHER_COLOR = 'oklch(0.35 0.010 250)'
 
 export function buildDisplayModels(models: ModelUsageStat[], maxNamed = 7): DisplayModel[] {
   const totalCost = models.reduce((sum, m) => sum + m.cost, 0)
-  if (totalCost === 0) return []
-
   const namedModels = models.slice(0, maxNamed)
   const otherModels = models.slice(maxNamed)
 
   const displayModels: DisplayModel[] = namedModels.map((m, i) => ({
     ...m,
-    costShare: m.cost / totalCost,
+    costShare: totalCost === 0 ? 0 : m.cost / totalCost,
     color: MODEL_COLORS[i] ?? OTHER_COLOR,
   }))
 
@@ -57,7 +57,7 @@ export function buildDisplayModels(models: ModelUsageStat[], maxNamed = 7): Disp
       cacheWriteTokens: otherModels.reduce((sum, m) => sum + m.cacheWriteTokens, 0),
       totalTokens: otherModels.reduce((sum, m) => sum + m.totalTokens, 0),
       cost: otherCost,
-      costShare: otherCost / totalCost,
+      costShare: totalCost === 0 ? 0 : otherCost / totalCost,
       color: OTHER_COLOR,
     })
   }
@@ -89,7 +89,7 @@ function ModelKpiCards({ displayModels }: { displayModels: DisplayModel[] }) {
               aria-hidden="true"
             >●</span>
             <span className="text-sm font-medium text-[oklch(0.95_0.005_250)] truncate">
-              {m.model}
+              {m.cost === 0 ? null : m.model}
             </span>
           </div>
           <div className="text-xl font-semibold tabular-nums text-[oklch(0.95_0.005_250)]">
@@ -337,8 +337,21 @@ export function ModelBreakdownTable({ models, view: initialView }: ModelBreakdow
 
 // ─── Main Section ─────────────────────────────────────────────────────────────
 
-export function ModelBreakdownSection() {
-  const { data, isLoading } = useModelStats()
+export interface ModelBreakdownSectionProps {
+  window?: DashboardWindow
+  modelData?: ModelStats
+  modelLoading?: boolean
+  modelError?: unknown
+}
+
+interface ModelBreakdownViewProps {
+  window: DashboardWindow
+  data: ModelStats | undefined
+  isLoading: boolean
+  error: unknown
+}
+
+function ModelBreakdownView({ window, data, isLoading, error }: ModelBreakdownViewProps) {
 
   if (isLoading) {
     return (
@@ -356,17 +369,21 @@ export function ModelBreakdownSection() {
     )
   }
 
+  if (error) {
+    return <div role="alert" className="rounded-lg border border-[oklch(0.65_0.22_27)]/50 bg-[oklch(0.65_0.22_27/0.1)] p-4 text-sm text-[oklch(0.80_0.16_27)]">Failed to load model statistics.</div>
+  }
   if (!data) return <></>
+  if (data.models.length === 0) {
+    return <div className="rounded-lg border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-6 text-center text-sm text-[oklch(0.58_0.010_250)]">No model data for the last {window} days.</div>
+  }
 
   const displayModels = buildDisplayModels(data.models)
-
-  if (displayModels.length === 0) return <></>
 
   return (
     <div className="space-y-4">
       <div>
         <h2 className="text-sm font-medium text-[oklch(0.95_0.005_250)] mb-1">
-          Cost by model (last 30 days)
+          Cost by model (last {window} days)
         </h2>
         <p className="text-xs text-[oklch(0.58_0.010_250)]">
           Aggregated from team and chain runs
@@ -384,9 +401,13 @@ export function ModelBreakdownSection() {
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
           <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-3">
-            Daily cost (last 14 days)
+            Daily cost (last {window} days)
           </h3>
-          <CostByModelStackedChart costByDay={data.costByDay} displayModels={displayModels} />
+          {hasModelDailyCost(data.costByDay) ? (
+            <CostByModelStackedChart costByDay={data.costByDay} displayModels={displayModels} window={window} />
+          ) : (
+            <div className="flex h-[200px] items-center justify-center text-sm text-[oklch(0.40_0.010_250)]">No data for the last {window} days</div>
+          )}
         </div>
       </div>
 
@@ -395,4 +416,16 @@ export function ModelBreakdownSection() {
       </div>
     </div>
   )
+}
+
+function ModelBreakdownFetched({ window }: { window: DashboardWindow }) {
+  const result = useModelStats(window)
+  return <ModelBreakdownView window={window} data={result.data} isLoading={result.isLoading} error={result.error} />
+}
+
+export function ModelBreakdownSection({ window = 14, modelData, modelLoading, modelError }: ModelBreakdownSectionProps) {
+  if (modelData !== undefined || modelLoading !== undefined || modelError !== undefined) {
+    return <ModelBreakdownView window={window} data={modelData} isLoading={modelLoading ?? false} error={modelError} />
+  }
+  return <ModelBreakdownFetched window={window} />
 }

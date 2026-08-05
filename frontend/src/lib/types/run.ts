@@ -209,6 +209,8 @@ export interface ProjectSummary {
   lastRun?: string
 }
 
+export type DashboardWindow = 7 | 14 | 30
+
 export interface DashboardStats {
   totalRuns: number
   runsToday: number
@@ -267,7 +269,7 @@ export interface LaunchRecord {
   target_dir?: string | null
 }
 
-/** Per-model aggregated usage statistics (30-day window) */
+/** Per-model aggregated usage statistics for the selected dashboard window. */
 export interface ModelUsageStat {
   model: string          // normalized display name
   rawModel: string       // slug after prefix strip, aggregation key
@@ -288,5 +290,5 @@ export interface ModelCostByDayEntry {
 
 export interface ModelStats {
   models: ModelUsageStat[]         // sorted by cost desc
-  costByDay: ModelCostByDayEntry[] // exactly 14 entries
+  costByDay: ModelCostByDayEntry[] // exactly the selected window's entries
 }

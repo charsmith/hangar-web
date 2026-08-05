@@ -1,8 +1,8 @@
 import 'server-only'
-import { parseISO, isValid } from 'date-fns'
 import { normalizeModelName } from '../utils/normalizeModel'
 import { collectRunRecords } from './runs'
-import type { AgentUsage, ModelCostByDayEntry, ModelStats, ModelUsageStat } from '../types/run'
+import { buildDashboardDateBuckets, getDashboardWindowBounds } from '../utils/dashboardWindow'
+import type { AgentUsage, DashboardWindow, ModelCostByDayEntry, ModelStats, ModelUsageStat } from '../types/run'
 
 interface ExtractedStats {
   turns: number
@@ -16,26 +16,23 @@ interface ExtractedStats {
 function extractAgentStats(entry: AgentUsage): ExtractedStats {
   const raw = entry as unknown as Record<string, unknown>
   const nested = (raw['usage'] ?? raw['session_usage']) as Record<string, unknown> | undefined
-
   if (nested !== undefined && typeof nested['cost'] === 'number') {
     return {
-      turns:      typeof nested['turns']      === 'number' ? (nested['turns'] as number)      : (entry.turns ?? 0),
-      input:      typeof nested['input']      === 'number' ? (nested['input'] as number)      : 0,
-      output:     typeof nested['output']     === 'number' ? (nested['output'] as number)     : 0,
-      cacheRead:  typeof nested['cacheRead']  === 'number' ? (nested['cacheRead'] as number)  : 0,
-      cacheWrite: typeof nested['cacheWrite'] === 'number' ? (nested['cacheWrite'] as number) : 0,
-      cost:       nested['cost'] as number,
+      turns: typeof nested['turns'] === 'number' ? nested['turns'] : (entry.turns ?? 0),
+      input: typeof nested['input'] === 'number' ? nested['input'] : 0,
+      output: typeof nested['output'] === 'number' ? nested['output'] : 0,
+      cacheRead: typeof nested['cacheRead'] === 'number' ? nested['cacheRead'] : 0,
+      cacheWrite: typeof nested['cacheWrite'] === 'number' ? nested['cacheWrite'] : 0,
+      cost: nested['cost'],
     }
   }
-
-  // Legacy flat fields
   return {
-    turns:      entry.turns  ?? 0,
-    input:      entry.input  ?? 0,
-    output:     entry.output ?? 0,
-    cacheRead:  0,
+    turns: entry.turns ?? 0,
+    input: entry.input ?? 0,
+    output: entry.output ?? 0,
+    cacheRead: 0,
     cacheWrite: 0,
-    cost:       entry.cost   ?? 0,
+    cost: entry.cost ?? 0,
   }
 }
 
@@ -51,36 +48,17 @@ interface ModelBucket {
   cost: number
 }
 
-export function getModelStats(): ModelStats {
+export function getModelStats(window: DashboardWindow = 14): ModelStats {
   const now = new Date()
-  const utcMidnight = (date: Date): Date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
-  const utcDate = (date: Date): string => date.toISOString().slice(0, 10)
-  const cutoff30 = new Date(utcMidnight(now).getTime() - 30 * 86400000)
-  const cutoff14 = new Date(utcMidnight(now).getTime() - 13 * 86400000)
-
-  // Initialize 14-entry dayMap: date → model → accumulated cost
+  const { start, end } = getDashboardWindowBounds(window, now)
+  const dates = buildDashboardDateBuckets(window, now)
   const dayMap = new Map<string, Map<string, number>>()
-  for (let i = 13; i >= 0; i--) {
-    const date = utcDate(new Date(utcMidnight(now).getTime() - i * 86400000))
-    dayMap.set(date, new Map())
-  }
-
+  for (const date of dates) dayMap.set(date, new Map())
   const buckets = new Map<string, ModelBucket>()
-
-  function accumulateToBucket(model: string, runId: string, stats: ExtractedStats): void {
+  const accumulateToBucket = (model: string, runId: string, stats: ExtractedStats): void => {
     let bucket = buckets.get(model)
     if (!bucket) {
-      bucket = {
-        model,
-        rawModel: model,
-        runIds: new Set(),
-        turns: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        cost: 0,
-      }
+      bucket = { model, rawModel: model, runIds: new Set(), turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 }
       buckets.set(model, bucket)
     }
     bucket.runIds.add(runId)
@@ -91,82 +69,48 @@ export function getModelStats(): ModelStats {
     bucket.cacheWriteTokens += stats.cacheWrite
     bucket.cost += stats.cost
   }
-
-  function accumulateToDayMap(date: string, model: string, cost: number): void {
-    const dayEntry = dayMap.get(date)
-    if (!dayEntry) return
-    dayEntry.set(model, (dayEntry.get(model) ?? 0) + cost)
+  const accumulateToDayMap = (date: string, model: string, cost: number): void => {
+    const day = dayMap.get(date)
+    if (day) day.set(model, (day.get(model) ?? 0) + cost)
   }
-
-  // Consume the shared run snapshot. Exact directory/run-id matching here is
-  // intentional: collection summaries retain numeric-equivalent legacy IDs,
-  // while model aggregation must not attribute a manifest from 1 to directory 001.
   for (const record of collectRunRecords()) {
-      const { manifest } = record
-      if (manifest.charter !== record.charter || manifest.run_id !== record.runId) continue
-
-      const startDate = parseISO(manifest.started)
-      if (!isValid(startDate)) continue
-
-      const inWindow30 = startDate >= cutoff30
-      const inWindow14 = startDate >= cutoff14
-      const dateStr = utcDate(startDate)
-
-      if (manifest.kind === 'team') {
-        for (const entry of manifest.usage?.per_agent ?? []) {
-          if (!entry.model) continue
-          const model = normalizeModelName(entry.model)
-          const stats = extractAgentStats(entry)
-
-          if (inWindow30) {
-            accumulateToBucket(model, manifest.run_id, stats)
-          }
-          if (inWindow14) {
-            accumulateToDayMap(dateStr, model, stats.cost)
-          }
-        }
-      } else if (manifest.kind === 'chain') {
-        for (const step of manifest.steps) {
-          if (!step.model || step.cost === null || step.cost === undefined) continue
-          const model = normalizeModelName(step.model)
-
-          if (inWindow30) {
-            accumulateToBucket(model, manifest.run_id, {
-              turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: step.cost,
-            })
-          }
-          if (inWindow14) {
-            accumulateToDayMap(dateStr, model, step.cost)
-          }
-        }
+    const { manifest } = record
+    if (manifest.charter !== record.charter || manifest.run_id !== record.runId) continue
+    const timestamp = Date.parse(manifest.started)
+    if (!Number.isFinite(timestamp) || timestamp < start.getTime() || timestamp >= end.getTime()) continue
+    const date = new Date(timestamp).toISOString().slice(0, 10)
+    if (manifest.kind === 'team') {
+      for (const entry of manifest.usage?.per_agent ?? []) {
+        if (!entry.model) continue
+        const model = normalizeModelName(entry.model)
+        const stats = extractAgentStats(entry)
+        accumulateToBucket(model, manifest.run_id, stats)
+        accumulateToDayMap(date, model, stats.cost)
       }
+    } else {
+      for (const step of manifest.steps) {
+        if (!step.model || step.cost === null || step.cost === undefined) continue
+        const model = normalizeModelName(step.model)
+        const stats: ExtractedStats = { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: step.cost }
+        accumulateToBucket(model, manifest.run_id, stats)
+        accumulateToDayMap(date, model, step.cost)
+      }
+    }
   }
-
-  // Assemble models[]
   const models: ModelUsageStat[] = [...buckets.values()]
-    .map((b) => ({
-      model: b.model,
-      rawModel: b.rawModel,
-      runs: b.runIds.size,
-      turns: b.turns,
-      inputTokens: b.inputTokens,
-      outputTokens: b.outputTokens,
-      cacheReadTokens: b.cacheReadTokens,
-      cacheWriteTokens: b.cacheWriteTokens,
-      totalTokens: b.inputTokens + b.outputTokens + b.cacheReadTokens + b.cacheWriteTokens,
-      cost: b.cost,
+    .map((bucket) => ({
+      model: bucket.model, rawModel: bucket.rawModel, runs: bucket.runIds.size,
+      turns: bucket.turns, inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens,
+      cacheReadTokens: bucket.cacheReadTokens, cacheWriteTokens: bucket.cacheWriteTokens,
+      totalTokens: bucket.inputTokens + bucket.outputTokens + bucket.cacheReadTokens + bucket.cacheWriteTokens,
+      cost: bucket.cost,
     }))
     .sort((a, b) => b.cost - a.cost)
-
-  // Assemble costByDay[]
-  const costByDay: ModelCostByDayEntry[] = [...dayMap.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, modelMap]) => ({
-      date,
-      costs: [...modelMap.entries()]
-        .filter(([, cost]) => cost > 0)
-        .map(([model, cost]) => ({ model, cost })),
-    }))
-
+  const costByDay: ModelCostByDayEntry[] = dates.map((date) => ({
+    date,
+    costs: [...(dayMap.get(date) ?? new Map())]
+      .map(([model, cost]) => ({ model, cost }))
+      .filter((entry) => entry.cost !== 0),
+  }))
   return { models, costByDay }
 }

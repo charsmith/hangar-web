@@ -70,6 +70,26 @@ beforeEach(() => {
 // ─── Render states ────────────────────────────────────────────────────────────
 
 describe('ModelBreakdownSection render states', () => {
+  it('defaults to fourteen days and passes the typed window to useModelStats', async () => {
+    mockUseModelStats.mockReturnValue(dataState([]))
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    render(<ModelBreakdownSection />)
+    expect(mockUseModelStats).toHaveBeenCalledWith(14)
+  })
+
+  it.each([7, 30] as const)('passes selected %s-day window to useModelStats', async (days) => {
+    mockUseModelStats.mockReturnValue(dataState([]))
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    render(<ModelBreakdownSection window={days} />)
+    expect(mockUseModelStats).toHaveBeenCalledWith(days)
+  })
+
+  it('renders an independent model error state instead of suppressing the dashboard', async () => {
+    mockUseModelStats.mockReturnValue({ data: undefined, isLoading: false, error: new Error('model load failed') })
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    render(<ModelBreakdownSection />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/model/i)
+  })
   it('renders skeleton/loading state (KPI area and chart placeholders present) when isLoading=true', async () => {
     mockUseModelStats.mockReturnValue(loadingState())
     const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
@@ -80,12 +100,12 @@ describe('ModelBreakdownSection render states', () => {
     expect(skeletons.length).toBeGreaterThan(0)
   })
 
-  it('renders nothing (empty fragment) when data.models is empty', async () => {
+  it('renders an explicit model empty state when data.models is empty', async () => {
     mockUseModelStats.mockReturnValue(dataState([], makeCostByDay()))
     const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
-    const { container } = render(<ModelBreakdownSection />)
-    // Container should be empty or have no meaningful content
-    expect(container.firstChild).toBeNull()
+    render(<ModelBreakdownSection />)
+    expect(screen.getByText(/no model data/i)).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 
   it('renders three model name elements in KPI area when top 3 models are present', async () => {
@@ -113,6 +133,17 @@ describe('ModelBreakdownSection render states', () => {
     const donut = screen.queryByRole('figure', { name: /donut chart/i })
       ?? document.querySelector('[aria-label*="Donut"], [aria-label*="donut"]')
     expect(donut).not.toBeNull()
+  })
+
+  it('reports the selected window in the stacked model chart accessible label', async () => {
+    const models = [makeModel()]
+    const costByDay = makeCostByDay(7)
+    costByDay.at(-1)!.costs = [{ model: 'Sonnet 4.6', cost: 10 }]
+    mockUseModelStats.mockReturnValue(dataState(models, costByDay))
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    render(<ModelBreakdownSection window={7} />)
+    expect(document.querySelector('[aria-label*="7"]')).not.toBeNull()
+    expect(document.querySelector('[aria-label*="14"]')).toBeNull()
   })
 
   it('renders a figure element with aria-label matching "Stacked bar" when data is present', async () => {
@@ -144,6 +175,19 @@ describe('ModelBreakdownSection render states', () => {
 })
 
 // ─── Table — chain-only models ────────────────────────────────────────────────
+
+describe('ModelBreakdownSection zero-cost models', () => {
+  it('preserves nonempty zero-cost rows with zero shares and keeps the table visible', async () => {
+    const { buildDisplayModels, ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    const zero = makeModel({ model: 'No Charge', cost: 0, costShare: 0, runs: 2 })
+    expect(buildDisplayModels([zero])).toEqual(expect.arrayContaining([expect.objectContaining({ model: 'No Charge', costShare: 0, runs: 2 })]))
+    mockUseModelStats.mockReturnValue(dataState([zero], makeCostByDay(7)))
+    render(<ModelBreakdownSection window={7} />)
+    expect(screen.getByText(/No Charge/)).toBeInTheDocument()
+    expect(screen.getByRole('table')).toBeInTheDocument()
+    expect(screen.getByText(/no data for the last 7 days/i)).toBeInTheDocument()
+  })
+})
 
 describe('ModelBreakdownTable chain-only models', () => {
   it('ModelBreakdownTable renders "—" in input token cell for a chain-only model (totalTokens === 0) when token view is active', async () => {

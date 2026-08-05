@@ -24,7 +24,7 @@ afterEach(() => {
 
 async function data() {
   return import('@/lib/data/models') as Promise<{
-    getModelStats: () => {
+    getModelStats: (window?: 7 | 14 | 30) => {
       models: {
         model: string
         cost: number
@@ -1069,5 +1069,74 @@ describe('costByDay shape', () => {
     const hasHaiku = todayEntry!.costs.some((c) => c.model === 'Haiku 4.5' && c.cost > 0)
     expect(hasSonnet).toBe(true)
     expect(hasHaiku).toBe(true)
+  })
+})
+
+// Explicit selected-window model projections and zero-cost preservation.
+describe('selected model windows and zero-cost rows', () => {
+  function modelRun(id: string, started: string, cost: number | null, model = 'claude-sonnet-4-6') {
+    writeManifest(root, 'models-window', id, {
+      charter: 'models-window', kind: 'team', run_id: id, task: id, started,
+      completed: started, outcome: 'success', team_state: 'completed', members: [],
+      usage: { total_cost: cost ?? 0, per_agent: [{ agent: 'coder', model, usage: { cost: cost ?? 0, turns: 1, input: 10, output: 20, cacheRead: 0, cacheWrite: 0 } }] },
+    })
+  }
+
+  it('omitted getModelStats returns fourteen model-day rows and excludes twenty-day-old totals', async () => {
+    modelRun('recent', daysAgo(2), 2)
+    modelRun('old', daysAgo(20), 9)
+    const { getModelStats } = await data()
+    const result = getModelStats()
+    expect(result.costByDay).toHaveLength(14)
+    expect(result.models.find((model) => model.runs > 0)?.cost).toBe(2)
+  })
+
+  it('explicit thirty-day stats include twenty-day records but exclude exact thirty-calendar-day boundary', async () => {
+    modelRun('inside', daysAgo(20), 2)
+    modelRun('boundary', daysAgo(30), 7)
+    modelRun('outside', daysAgo(31), 11)
+    const { getModelStats } = await data()
+    const result = getModelStats(30)
+    expect(result.costByDay).toHaveLength(30)
+    expect(result.models.reduce((sum, model) => sum + model.cost, 0)).toBe(2)
+  })
+
+  it.each([7, 14, 30] as const)('returns exactly %s ascending zero-filled model-day rows', async (days) => {
+    const { getModelStats } = await data()
+    const result = getModelStats(days)
+    expect(result.costByDay).toHaveLength(days)
+    expect(result.costByDay.map((entry) => entry.date)).toEqual([...result.costByDay.map((entry) => entry.date)].sort())
+  })
+
+  it('includes exact UTC start boundary and excludes exact now, future, invalid, and offset mis-bucketed records', async () => {
+    const now = new Date()
+    const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+    modelRun('boundary', new Date(midnight - 6 * 86400000).toISOString(), 1)
+    modelRun('future', new Date(Date.now() + 86400000).toISOString(), 9)
+    modelRun('invalid', 'invalid', 8)
+    // Preserve a one-hour-old instant while expressing it with a -04:00 offset.
+    modelRun('offset', new Date(Date.now() - 5 * 3600000).toISOString().replace('Z', '-04:00'), 3)
+    const { getModelStats } = await data()
+    const result = getModelStats(7)
+    expect(result.models.reduce((sum, model) => sum + model.cost, 0)).toBe(4)
+    expect(result.costByDay).toHaveLength(7)
+  })
+
+  it('preserves a nonempty zero-cost model row with zero share-compatible totals and no daily cost', async () => {
+    modelRun('free', daysAgo(1), 0, 'claude-haiku-4-5')
+    const { getModelStats } = await data()
+    const result = getModelStats(7)
+    expect(result.models).toEqual(expect.arrayContaining([expect.objectContaining({ cost: 0, runs: 1 })]))
+    expect(result.costByDay.every((day) => day.costs.every((entry) => entry.cost !== 0))).toBe(true)
+  })
+
+  it('returns empty models with the requested number of rows when the selected window has no runs', async () => {
+    modelRun('old', daysAgo(40), 5)
+    const { getModelStats } = await data()
+    for (const days of [7, 14, 30] as const) {
+      const result = getModelStats(days)
+      expect(result.models).toEqual([])
+      expect(result.costByDay).toHaveLength(days)
+    }
   })
 })

@@ -159,8 +159,8 @@ describe('run filesystem compatibility and domain semantics', () => {
 
   it('counts rejected and completed-without-outcome in the denominator but not numerator', async () => {
     const { getStats } = await data()
-    const stats = getStats() as Record<string, unknown>
-    expect(stats.successRate).toBeCloseTo((4 / 7) * 100) // successes: current, legacy team, two chains; eligible: + rejected + completed-null + killed
+    const stats = getStats(30) as Record<string, unknown>
+    expect(stats.successRate).toBeCloseTo((4 / 7) * 100) // Explicit 30D keeps the fixture runs in the approved UTC window.
     expect(stats.activeRuns).toBe(1)
   })
 
@@ -177,7 +177,7 @@ describe('run filesystem compatibility and domain semantics', () => {
       members: [],
     })
     const { getStats } = await data()
-    const stats = getStats() as Record<string, unknown>
+    const stats = getStats(30) as Record<string, unknown>
     expect(stats.activeRuns).toBe(2)
     expect(stats.successRate).toBeCloseTo((4 / 7) * 100)
   })
@@ -190,7 +190,7 @@ describe('run filesystem compatibility and domain semantics', () => {
         run_id: String(index),
         task: 'bulk',
         workDir: '/tmp',
-        started: new Date(Date.UTC(2026, 6, 11, 0, index)).toISOString(),
+        started: new Date(Date.now() - 86_400_000 + index * 1_000).toISOString(),
         completed: new Date(Date.UTC(2026, 6, 11, 0, index + 1)).toISOString(),
         outcome: index === 104 ? 'error' : 'success',
         team_state: index === 104 ? 'failed' : 'completed',
@@ -198,7 +198,8 @@ describe('run filesystem compatibility and domain semantics', () => {
       })
     }
     const { getStats, getCharterRunCount, getCharterLastRun } = await data()
-    expect((getStats() as Record<string, unknown>).totalRuns).toBe(114)
+    // Explicit 30D includes the repository fixtures as well as the 105-row stress set.
+    expect((getStats(30) as Record<string, unknown>).totalRuns).toBe(114)
     expect(getCharterRunCount('large')).toBe(105)
     const run104Manifest = path.join(root, 'large', '104', 'session', 'manifest.json')
     const laterTime = new Date(Date.now() + 86_400_000)  // 24h from now — always in the future
@@ -791,5 +792,83 @@ describe('listRunsPage taskProgress enrichment', () => {
     expect((run as Record<string, unknown>)?.status).toBe('partial')
     // Test 9: resolveRunResult → 'partial'
     expect((run as Record<string, unknown>)?.result).toBe('partial')
+  })
+})
+
+// Selected dashboard projections intentionally use a typed UTC interval while Active Now
+// remains a full-snapshot status count. These cases are expected to fail before implementation.
+describe('selected dashboard run windows', () => {
+  function runManifest(runId: string, started: string, overrides: Record<string, unknown> = {}) {
+    writeManifest(root, 'windowed', runId, {
+      charter: 'windowed', kind: 'team', run_id: runId, task: runId,
+      started, completed: started, outcome: 'success', team_state: 'completed', members: [],
+      usage: { total_cost: 2, per_agent: [] }, ...overrides,
+    })
+  }
+
+  it('defaults to fourteen historical buckets and excludes older runs from historical totals', async () => {
+    const now = Date.now()
+    runManifest('recent', new Date(now - 2 * 86400000).toISOString())
+    runManifest('old', new Date(now - 20 * 86400000).toISOString())
+    const { getStats } = await data()
+    const stats = getStats() as Record<string, unknown>
+    expect((stats.runsByDay as unknown[]).length).toBe(14)
+    const charter = (stats.runsByCharter as Array<Record<string, unknown>>).find((row) => row.charter === 'windowed')
+    expect(charter?.count).toBe(1)
+  })
+
+  it.each([7, 14, 30] as const)('returns exactly %s UTC buckets and filters historical charter rows', async (days) => {
+    const now = Date.now()
+    runManifest('inside', new Date(now - Math.min(days - 1, 2) * 86400000).toISOString())
+    runManifest('outside', new Date(now - (days + 2) * 86400000).toISOString())
+    const { getStats } = await data()
+    const stats = getStats(days) as Record<string, unknown>
+    expect((stats.runsByDay as unknown[]).length).toBe(days)
+    const charter = (stats.runsByCharter as Array<Record<string, unknown>>).find((row) => row.charter === 'windowed')
+    expect(charter?.count).toBe(1)
+  })
+
+  it('includes exact oldest UTC-midnight boundary but excludes now, future, invalid, and non-finite timestamps', async () => {
+    const now = new Date()
+    const utcToday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+    const start = new Date(utcToday - 6 * 86400000)
+    runManifest('at-start', start.toISOString())
+    runManifest('at-now', new Date(Date.now() + 1000).toISOString())
+    runManifest('future', new Date(Date.now() + 86400000).toISOString())
+    runManifest('invalid', 'not-a-date')
+    const { getStats } = await data()
+    const stats = getStats(7) as Record<string, unknown>
+    const charter = (stats.runsByCharter as Array<Record<string, unknown>>).find((row) => row.charter === 'windowed')
+    expect(charter?.count).toBe(1)
+  })
+
+  it('keeps Active Now global when an active run is older than every selected window', async () => {
+    runManifest('old-running', '2020-01-01T00:00:00.000Z', { completed: null, outcome: null, team_state: 'running' })
+    const { getStats } = await data()
+    for (const days of [7, 14, 30] as const) {
+      expect((getStats(days) as Record<string, unknown>).activeRuns).toBeGreaterThanOrEqual(1)
+    }
+  })
+
+  it('uses selected runs for cost and success rate while excluding active/suspended from the denominator', async () => {
+    const now = Date.now()
+    runManifest('success', new Date(now - 1000).toISOString(), { usage: { total_cost: 3, per_agent: [] } })
+    runManifest('rejected', new Date(now - 1000).toISOString(), { outcome: 'rejected', usage: { total_cost: 4, per_agent: [] } })
+    runManifest('running', new Date(now - 1000).toISOString(), { completed: null, outcome: null, team_state: 'running', usage: { total_cost: 9, per_agent: [] } })
+    const { getStats } = await data()
+    const stats = getStats(7) as Record<string, unknown>
+    // The active fixture has no observed usage cost, so only the two completed rows contribute.
+    expect(stats.totalCost).toBe(7)
+    expect(stats.successRate).toBe(50)
+  })
+
+  it('assigns offset timestamps to their UTC day and preserves zero-filled lifecycle/cost rows', async () => {
+    runManifest('offset', new Date().toISOString().replace('Z', '-04:00'), { usage: { total_cost: 0, per_agent: [] } })
+    const { getStats } = await data()
+    const stats = getStats(7) as Record<string, unknown>
+    const days = stats.runsByDay as Array<Record<string, unknown>>
+    expect(days).toHaveLength(7)
+    expect(days.every((day) => typeof day.date === 'string' && typeof day.total === 'number')).toBe(true)
+    expect((stats.costByDay as Array<Record<string, unknown>>).every((day) => typeof day.cost === 'number')).toBe(true)
   })
 })

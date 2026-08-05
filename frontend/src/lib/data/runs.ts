@@ -1,7 +1,6 @@
 import 'server-only'
 import fs from 'fs'
 import path from 'path'
-import { parseISO } from 'date-fns'
 import { assertSafeComponent, resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
@@ -9,6 +8,7 @@ import { isValidTimestamp } from '../utils/runTiming'
 import { computeTaskProgress } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
 import { resolveActualRunTiming } from '../utils/runTiming'
+import { buildDashboardDateBuckets, getDashboardWindowBounds } from '../utils/dashboardWindow'
 import type {
   ChainRunStep,
   ComsEvent,
@@ -29,6 +29,7 @@ import type {
   SessionData,
   TaskProgress,
   TeamState,
+  DashboardWindow,
 } from '../types/run'
 
 const TEAM_STATES = new Set<TeamState>([
@@ -657,75 +658,61 @@ export function getRunOutput(charter: string, runId: string): string | null {
   }
 }
 
-export function getStats(): DashboardStats {
-  const groupedSummaries = getGroupedRunSummaries()
-  const all = cloneValue([...groupedSummaries.values()].flat())
-  const eligible = all.map(getSuccessContribution).filter((item) => item.eligible)
-  const successes = eligible.filter((item) => item.successful).length
+export function getStats(window: DashboardWindow = 14): DashboardStats {
+  // Keep one current snapshot for both the historical projection and global Active Now.
+  const all = collectAllRuns()
   const now = new Date()
+  const { start, end } = getDashboardWindowBounds(window, now)
+  const startedInWindow = (run: RunSummary): boolean => {
+    const timestamp = Date.parse(run.started)
+    return Number.isFinite(timestamp) && timestamp >= start.getTime() && timestamp < end.getTime()
+  }
+  const windowRuns = all.filter(startedInWindow)
+  const eligible = windowRuns.map(getSuccessContribution).filter((item) => item.eligible)
+  const successes = eligible.filter((item) => item.successful).length
+  const dates = buildDashboardDateBuckets(window, now)
   const dayMap = new Map<string, RunsByDay>()
   const costMap = new Map<string, number>()
-  const utcDate = (date: Date): string => date.toISOString().slice(0, 10)
-  const utcMidnight = (date: Date): Date => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
-  for (let index = 13; index >= 0; index--) {
-    const date = utcDate(new Date(utcMidnight(now).getTime() - index * 86400000))
+  for (const date of dates) {
     dayMap.set(date, {
-      date,
-      starting: 0,
-      running: 0,
-      suspended: 0,
-      completed: 0,
-      failed: 0,
-      killed: 0,
-      partial: 0,
-      rejected: 0,
-      success: 0,
-      error: 0,
-      total: 0,
+      date, starting: 0, running: 0, suspended: 0, completed: 0, failed: 0,
+      killed: 0, partial: 0, rejected: 0, success: 0, error: 0, total: 0,
     })
     costMap.set(date, 0)
   }
-  for (const run of all) {
-    const parsed = parseISO(run.started)
-    if (Number.isNaN(parsed.getTime())) continue
-    const date = utcDate(parsed)
+  for (const run of windowRuns) {
+    const date = new Date(Date.parse(run.started)).toISOString().slice(0, 10)
     const bucket = dayMap.get(date)
-    if (bucket) {
-      bucket[run.status]++
-      bucket.total++
-      if (run.result === 'success') bucket.success++
-      if (run.result === 'failure' || run.result === 'rejected') bucket.error++
-      costMap.set(date, (costMap.get(date) ?? 0) + (run.cost ?? 0))
-    }
+    if (!bucket) continue
+    if (run.status in bucket) bucket[run.status]++
+    bucket.total++
+    if (run.result === 'success') bucket.success++
+    if (run.result === 'failure' || run.result === 'rejected') bucket.error++
+    costMap.set(date, (costMap.get(date) ?? 0) + (run.cost ?? 0))
   }
-  const cutoff = new Date(now.getTime() - 30 * 86400000)
   const recentByCharter = new Map<string, RunSummary[]>()
-  for (const run of all.filter((item) => parseISO(item.started) >= cutoff))
+  for (const run of windowRuns) {
     recentByCharter.set(run.charter, [...(recentByCharter.get(run.charter) ?? []), run])
+  }
   const runsByCharter: RunsByCharter[] = [...recentByCharter]
     .map(([charter, runs]) => {
       const contributions = runs.map(getSuccessContribution).filter((item) => item.eligible)
       return {
-        charter,
-        count: runs.length,
+        charter, count: runs.length,
         successRate: contributions.length
-          ? (contributions.filter((item) => item.successful).length * 100) / contributions.length
-          : 0,
+          ? (contributions.filter((item) => item.successful).length * 100) / contributions.length : 0,
       }
     })
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
   return {
-    totalRuns: all.length,
-    runsToday: all.filter((run) => {
-      const parsed = parseISO(run.started)
-      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)
-    }).length,
+    totalRuns: windowRuns.length,
+    runsToday: windowRuns.filter((run) => run.started && new Date(Date.parse(run.started)).toISOString().slice(0, 10) === end.toISOString().slice(0, 10)).length,
     successRate: eligible.length ? (successes * 100) / eligible.length : 0,
-    totalCost: all.reduce((sum, run) => sum + (run.cost ?? 0), 0),
+    totalCost: windowRuns.reduce((sum, run) => sum + (run.cost ?? 0), 0),
     activeRuns: all.filter((run) => isActiveStatus(run.status)).length,
-    runsByDay: [...dayMap.values()],
-    costByDay: [...costMap].map(([date, cost]): CostByDay => ({ date, cost })),
+    runsByDay: dates.map((date) => dayMap.get(date) as RunsByDay),
+    costByDay: dates.map((date): CostByDay => ({ date, cost: costMap.get(date) ?? 0 })),
     runsByCharter,
   }
 }

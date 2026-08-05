@@ -178,4 +178,54 @@ describe('typed SWR API polling contracts', () => {
     expect(options.revalidateOnFocus).toBe(false)
     expect(options.revalidateOnReconnect).toBe(false)
   })
+
+  it('uses the canonical stats key for the omitted and explicit fourteen-day window', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useStats()
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/stats')
+    useSWR.mockClear()
+    api.useStats(14 as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/stats')
+  })
+
+  it.each([[7, '/api/v0/stats?window=7'], [30, '/api/v0/stats?window=30']] as const)(
+    'includes selected stats window %s in one stable SWR key', async (days, expectedKey) => {
+      const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+      api.useStats(days as never)
+      const [key, , config] = useSWR.mock.calls.at(-1)!
+      expect(key).toBe(expectedKey)
+      expect((config as Record<string, unknown>).refreshInterval).toBe(0)
+      expect((config as Record<string, unknown>).shouldRetryOnError).toBe(false)
+    }
+  )
+
+  it('uses canonical default fourteen-day model key while preserving explicit thirty-day key', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useModelStats()
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/model-stats')
+    useSWR.mockClear()
+    api.useModelStats(30 as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/model-stats?window=30')
+  })
+
+  it('retains config-only overloads for stats and model stats', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    const config = { dedupingInterval: 2_000 }
+    api.useStats(config as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/stats')
+    expect(useSWR.mock.calls.at(-1)?.[2]).toMatchObject({ refreshInterval: 0, dedupingInterval: 2_000 })
+    useSWR.mockClear()
+    api.useModelStats(config as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/model-stats')
+  })
+
+  it('passes a selected window through without polling or duplicate request configuration', async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useStats(7 as never)
+    api.useModelStats(7 as never)
+    expect(useSWR).toHaveBeenCalledTimes(2)
+    for (const [, , config] of useSWR.mock.calls) {
+      expect(config).toMatchObject({ refreshInterval: 0, shouldRetryOnError: false, dedupingInterval: 1_000 })
+    }
+  })
 })

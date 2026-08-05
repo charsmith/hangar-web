@@ -1,6 +1,6 @@
 'use client'
 import useSWR, { type SWRConfiguration } from 'swr'
-import type { DashboardStats, DisplayStatus, ModelStats, PaginatedResponse, ProjectSummary, RunDetail, RunSummary, SessionData } from './types/run'
+import type { DashboardStats, DashboardWindow, DisplayStatus, ModelStats, PaginatedResponse, ProjectSummary, RunDetail, RunSummary, SessionData } from './types/run'
 import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
@@ -74,7 +74,7 @@ function collectionConfig<T>(config?: SWRConfiguration<T>): SWRConfiguration<T> 
     revalidateOnReconnect: false,
     shouldRetryOnError: false,
     errorRetryInterval: 0,
-    dedupingInterval: 1_000,
+    dedupingInterval: config?.dedupingInterval ?? 1_000,
   }
 }
 
@@ -88,7 +88,14 @@ function queryKey(pathname: string, query: Record<string, string | number | null
   return `${BASE}${pathname}${value ? `?${value}` : ''}`
 }
 
-export function useStats(config?: SWRConfiguration<DashboardStats>) { return useSWR<DashboardStats>(`${BASE}/stats`, fetcher, collectionConfig(config)) }
+export function useStats(window?: DashboardWindow, config?: SWRConfiguration<DashboardStats>): ReturnType<typeof useSWR<DashboardStats>>
+export function useStats(config?: SWRConfiguration<DashboardStats>): ReturnType<typeof useSWR<DashboardStats>>
+export function useStats(windowOrConfig?: DashboardWindow | SWRConfiguration<DashboardStats>, config?: SWRConfiguration<DashboardStats>) {
+  const window = typeof windowOrConfig === 'number' ? windowOrConfig : undefined
+  const swrConfig = typeof windowOrConfig === 'number' ? config : windowOrConfig
+  const key = window === undefined || window === 14 ? `${BASE}/stats` : queryKey('/stats', { window })
+  return useSWR<DashboardStats>(key, fetcher, collectionConfig(swrConfig))
+}
 export interface RunsQuery { charter?: string; project?: string | null; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
 export function useRuns(query: RunsQuery = {}, config?: SWRConfiguration<PaginatedResponse<RunSummary>>) {
   return useSWR<PaginatedResponse<RunSummary>>(queryKey('/runs', { ...query }), fetcher, collectionConfig(config))
@@ -160,4 +167,11 @@ export function useRunTasks(charter: string, runId: string, active = false, conf
 export function useCharterStepStats(charter: string, config?: SWRConfiguration<CharterStats>) { return useSWR<CharterStats>(charter ? `${BASE}/charters/${encodeURIComponent(charter)}/step-stats` : null, fetcher, config) }
 export function useRunAgents(charter: string, runId: string, active = false, config?: SWRConfiguration<{ agents: AgentSession[] }>) { return useSWR<{ agents: AgentSession[] }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents` : null, fetcher, activeConfig(active, config)) }
 export function useRunAgent(charter: string, runId: string, cname: string | null, active = false, config?: SWRConfiguration<AgentSession>) { return useSWR<AgentSession>(charter && runId && cname ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents/${encodeURIComponent(cname)}` : null, fetcher, activeConfig(active, config)) }
-export function useModelStats(config?: SWRConfiguration<ModelStats>) { return useSWR<ModelStats>(`${BASE}/model-stats`, fetcher, collectionConfig(config)) }
+export function useModelStats(window?: DashboardWindow, config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
+export function useModelStats(config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
+export function useModelStats(windowOrConfig?: DashboardWindow | SWRConfiguration<ModelStats>, config?: SWRConfiguration<ModelStats>) {
+  const window = typeof windowOrConfig === 'number' ? windowOrConfig : undefined
+  const swrConfig = typeof windowOrConfig === 'number' ? config : windowOrConfig
+  const key = window === undefined || window === 14 ? `${BASE}/model-stats` : queryKey('/model-stats', { window })
+  return useSWR<ModelStats>(key, fetcher, collectionConfig(swrConfig))
+}

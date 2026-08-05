@@ -28,4 +28,21 @@ describe('model statistics UTC date windows', () => {
     const dates = getModelStats().costByDay
     expect(dates.find((entry: { date: string }) => entry.date === '2026-07-20')).toBeTruthy()
   })
+
+  it.each([7, 14, 30] as const)('supports an explicit %s-day UTC projection with zero-filled rows', async (days) => {
+    const { getModelStats } = await import('@/lib/data/models')
+    const result = getModelStats(days)
+    expect(result.costByDay).toHaveLength(days)
+    expect(result.costByDay.at(-1)?.date).toBe('2026-07-20')
+  })
+
+  it('excludes an exactly thirty-calendar-day-old UTC-start model from explicit thirty-day totals', async () => {
+    writeManifest(root, 'utc', 'old-boundary', {
+      charter: 'utc', run_id: 'old-boundary', kind: 'team', task: 'old boundary', started: '2026-06-20T00:00:00.000Z',
+      completed: '2026-06-20T00:01:00.000Z', outcome: 'success',
+      usage: { total_cost: 8, per_agent: [{ agent: 'a', model: 'model', cost: 8, turns: 1 }] },
+    })
+    const { getModelStats } = await import('@/lib/data/models')
+    expect(getModelStats(30).models.find((entry: { model: string }) => entry.model === 'model')).toBeUndefined()
+  })
 })

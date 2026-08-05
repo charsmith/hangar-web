@@ -332,10 +332,13 @@ describe.sequential('shared run collection performance contract', () => {
 
   it('uses exact charter and run_id matches when model aggregation consumes shared records', async () => {
     addRun('model-charter', '001', {
+      // Keep the record just before the captured end instant; exact-now starts are excluded.
+      started: new Date(Date.now() - 1_000).toISOString(),
       usage: { total_cost: 3, per_agent: [{ agent: 'a', model: 'claude-sonnet-4-6', usage: { cost: 3, turns: 1, input: 2, output: 3 } }] },
     })
     addRun('model-charter', '002', {
       run_id: '1',
+      started: new Date(Date.now() - 1_000).toISOString(),
       usage: { total_cost: 7, per_agent: [{ agent: 'a', model: 'claude-sonnet-4-6', usage: { cost: 7, turns: 1, input: 2, output: 3 } }] },
     })
     const model = await models()
@@ -349,5 +352,24 @@ describe.sequential('shared run collection performance contract', () => {
     run.collectRunRecords()
     expect(run.getRun('detail', 'run')).toMatchObject({ charter: 'detail', run_id: 'run', task: 'detail task', targetDir: 'repository' })
     expect(run.getRun('missing', 'run')).toBeNull()
+  })
+
+  it('reuses one run snapshot while projecting all three dashboard windows and model stats', async () => {
+    addRun('window-cache', 'run', {
+      started: new Date(Date.now() - 1_000).toISOString(),
+      usage: { total_cost: 3, per_agent: [{ agent: 'a', model: 'claude-sonnet-4-6', usage: { cost: 3, turns: 1, input: 2, output: 3 } }] },
+    })
+    const run = await data()
+    const model = await models()
+    run.resetRunCollectionDiagnostics()
+    run.getStats(7)
+    run.getStats(14)
+    run.getStats(30)
+    model.getModelStats(7)
+    model.getModelStats(14)
+    model.getModelStats(30)
+    const diagnostics = run.getRunCollectionDiagnostics()
+    expect(diagnostics.traversals).toBe(1)
+    expect(diagnostics.summaryMaterializations).toBe(1)
   })
 })
