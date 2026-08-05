@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:20-alpine AS base
+FROM node:22.19.0-alpine AS base
 RUN apk add --no-cache git && corepack enable
 WORKDIR /app
 
@@ -20,7 +20,7 @@ COPY . .
 RUN yarn build
 
 # Prod
-FROM node:20-alpine AS prod
+FROM node:22.19.0-alpine AS prod
 RUN apk add --no-cache git
 WORKDIR /app
 ENV NODE_ENV=production
