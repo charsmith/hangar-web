@@ -1,7 +1,8 @@
 import 'server-only'
 import { normalizeModelName } from '../utils/normalizeModel'
-import { collectRunRecords } from './runs'
+import { collectRunRecords, type CollectedRun } from './runs'
 import { buildDashboardDateBuckets, getDashboardWindowBounds } from '../utils/dashboardWindow'
+import { getValidStartedTimestamp } from '../utils/runTiming'
 import type { AgentUsage, DashboardWindow, ModelCostByDayEntry, ModelStats, ModelUsageStat } from '../types/run'
 
 interface ExtractedStats {
@@ -50,10 +51,20 @@ interface ModelBucket {
 
 export function getModelStats(window: DashboardWindow = 14): ModelStats {
   const now = new Date()
-  const { start, end } = getDashboardWindowBounds(window, now)
-  const dates = buildDashboardDateBuckets(window, now)
+  const nowMs = now.getTime()
+  const validRecords = collectRunRecords()
+    .filter((record) => record.manifest.charter === record.charter && record.manifest.run_id === record.runId)
+    .map((record) => ({ record, timestamp: getValidStartedTimestamp(record.manifest.started, nowMs) }))
+    .filter((entry): entry is { record: CollectedRun; timestamp: number } => entry.timestamp !== null)
+  const oldestStartedAtMs = validRecords.reduce<number | undefined>(
+    (oldest, entry) => oldest === undefined ? entry.timestamp : Math.min(oldest, entry.timestamp),
+    undefined,
+  )
+  const { start, end } = getDashboardWindowBounds(window, now, oldestStartedAtMs)
+  const dates = buildDashboardDateBuckets(window, now, oldestStartedAtMs)
   const dayMap = new Map<string, Map<string, number>>()
   for (const date of dates) dayMap.set(date, new Map())
+  const firstDate = dates[0]
   const buckets = new Map<string, ModelBucket>()
   const accumulateToBucket = (model: string, runId: string, stats: ExtractedStats): void => {
     let bucket = buckets.get(model)
@@ -73,17 +84,17 @@ export function getModelStats(window: DashboardWindow = 14): ModelStats {
     const day = dayMap.get(date)
     if (day) day.set(model, (day.get(model) ?? 0) + cost)
   }
-  for (const record of collectRunRecords()) {
-    const { manifest } = record
-    if (manifest.charter !== record.charter || manifest.run_id !== record.runId) continue
-    const timestamp = Date.parse(manifest.started)
-    if (!Number.isFinite(timestamp) || timestamp < start.getTime() || timestamp >= end.getTime()) continue
-    const date = new Date(timestamp).toISOString().slice(0, 10)
+  for (const entry of validRecords) {
+    const { record, timestamp } = entry
+    if (window !== 'all' && (timestamp < start.getTime() || timestamp >= end.getTime())) continue
+    const actualDate = new Date(timestamp).toISOString().slice(0, 10)
+    const date = window === 'all' && firstDate !== undefined && actualDate < firstDate ? firstDate : actualDate
+    const manifest = record.manifest
     if (manifest.kind === 'team') {
-      for (const entry of manifest.usage?.per_agent ?? []) {
-        if (!entry.model) continue
-        const model = normalizeModelName(entry.model)
-        const stats = extractAgentStats(entry)
+      for (const usage of manifest.usage?.per_agent ?? []) {
+        if (!usage.model) continue
+        const model = normalizeModelName(usage.model)
+        const stats = extractAgentStats(usage)
         accumulateToBucket(model, manifest.run_id, stats)
         accumulateToDayMap(date, model, stats.cost)
       }

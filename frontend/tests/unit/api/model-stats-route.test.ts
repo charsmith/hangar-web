@@ -47,6 +47,22 @@ describe('GET /api/v0/model-stats', () => {
     expect(getModelStats).toHaveBeenCalledWith(days)
   })
 
+  it('accepts canonical window=all and forwards it without changing the response shape', async () => {
+    const fixture = { models: [{ model: 'Opus', cost: 30, runs: 1 }], costByDay: [] }
+    getModelStats.mockReturnValue(fixture)
+    const { response, body } = await invoke('?window=all')
+    expect(response.status).toBe(200)
+    expect(body).toEqual(fixture)
+    expect(getModelStats).toHaveBeenCalledWith('all')
+  })
+
+  it.each(['?window=all&window=all', '?window=all%20', '?window=ALL'])('rejects duplicate or noncanonical All Time query %s', async (query) => {
+    const { response, body } = await invoke(query)
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Invalid window' })
+    expect(getModelStats).not.toHaveBeenCalled()
+  })
+
   it('passes explicit thirty-day access through without changing the response shape', async () => {
     const fixture = { models: [{ model: 'Opus', cost: 3, runs: 1 }], costByDay: [] }
     getModelStats.mockReturnValue(fixture)

@@ -12,11 +12,13 @@ export interface TimeWindowSelectorProps {
 export function TimeWindowSelector({ value, onChange, onClear }: TimeWindowSelectorProps) {
   return (
     <div className="flex items-center gap-1" aria-label="Dashboard time window">
-      {DASHBOARD_WINDOWS.map((days) => (
+      {DASHBOARD_WINDOWS.map((days) => {
+        const label = days === 'all' ? 'All Time' : `${days}D`
+        return (
         <button
           key={days}
           type="button"
-          aria-label={`${days}d`}
+          aria-label={label}
           aria-pressed={value === days}
           onClick={() => { if (value !== days) onChange(days) }}
           onKeyDown={(event) => {
@@ -32,9 +34,10 @@ export function TimeWindowSelector({ value, onChange, onClear }: TimeWindowSelec
               : 'border-[oklch(0.25_0.010_250)] text-[oklch(0.58_0.010_250)] hover:text-[oklch(0.85_0.005_250)]'
           )}
         >
-          {days}D
+          {label}
         </button>
-      ))}
+        )
+      })}
       <button
         type="button"
         aria-label="Clear"

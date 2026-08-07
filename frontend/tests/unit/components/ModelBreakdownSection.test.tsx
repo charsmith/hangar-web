@@ -84,6 +84,13 @@ describe('ModelBreakdownSection render states', () => {
     expect(mockUseModelStats).toHaveBeenCalledWith(days)
   })
 
+  it("passes the All Time window to useModelStats", async () => {
+    mockUseModelStats.mockReturnValue(dataState([]))
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    render(<ModelBreakdownSection window={'all' as never} />)
+    expect(mockUseModelStats).toHaveBeenCalledWith('all')
+  })
+
   it('renders an independent model error state instead of suppressing the dashboard', async () => {
     mockUseModelStats.mockReturnValue({ data: undefined, isLoading: false, error: new Error('model load failed') })
     const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
@@ -144,6 +151,18 @@ describe('ModelBreakdownSection render states', () => {
     render(<ModelBreakdownSection window={7} />)
     expect(document.querySelector('[aria-label*="7"]')).not.toBeNull()
     expect(document.querySelector('[aria-label*="14"]')).toBeNull()
+  })
+
+  it('uses All Time in model headings, empty-state copy, and stacked-chart accessibility text', async () => {
+    const { ModelBreakdownSection } = await import('@/components/dashboard/ModelBreakdownSection')
+    mockUseModelStats.mockReturnValue(dataState([], makeCostByDay()))
+    render(<ModelBreakdownSection window={'all' as never} />)
+    expect(screen.getByText(/no model data for all time/i)).toBeInTheDocument()
+
+    // Render populated data separately to exercise the Recharts accessibility boundary.
+    mockUseModelStats.mockReturnValue(dataState([makeModel()], [{ date: '2026-07-20', costs: [{ model: 'Sonnet 4.6', cost: 10 }] }]))
+    render(<ModelBreakdownSection window={'all' as never} />)
+    expect(document.querySelector('[aria-label*="all time"]')).not.toBeNull()
   })
 
   it('renders a figure element with aria-label matching "Stacked bar" when data is present', async () => {

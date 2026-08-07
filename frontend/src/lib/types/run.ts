@@ -209,7 +209,7 @@ export interface ProjectSummary {
   lastRun?: string
 }
 
-export type DashboardWindow = 7 | 14 | 30
+export type DashboardWindow = 7 | 14 | 30 | 'all'
 
 export interface DashboardStats {
   totalRuns: number

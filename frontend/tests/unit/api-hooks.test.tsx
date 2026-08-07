@@ -199,6 +199,13 @@ describe('typed SWR API polling contracts', () => {
     }
   )
 
+  it("treats 'all' as a selected stats window and emits the canonical SWR key", async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useStats('all' as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/stats?window=all')
+    expect(useSWR.mock.calls.at(-1)?.[2]).toMatchObject({ refreshInterval: 0, shouldRetryOnError: false })
+  })
+
   it('uses canonical default fourteen-day model key while preserving explicit thirty-day key', async () => {
     const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
     api.useModelStats()
@@ -206,6 +213,13 @@ describe('typed SWR API polling contracts', () => {
     useSWR.mockClear()
     api.useModelStats(30 as never)
     expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/model-stats?window=30')
+  })
+
+  it("treats 'all' as a selected model window instead of a config object", async () => {
+    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
+    api.useModelStats('all' as never)
+    expect(useSWR.mock.calls.at(-1)?.[0]).toBe('/api/v0/model-stats?window=all')
+    expect(useSWR.mock.calls.at(-1)?.[2]).toMatchObject({ refreshInterval: 0, shouldRetryOnError: false })
   })
 
   it('retains config-only overloads for stats and model stats', async () => {

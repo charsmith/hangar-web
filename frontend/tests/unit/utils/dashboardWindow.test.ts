@@ -11,6 +11,8 @@ import {
   hasRunData,
   parseDashboardWindow,
   isDashboardWindow,
+  MAX_DASHBOARD_BUCKETS,
+  getDashboardWindowLabel,
 } from '@/lib/utils/dashboardWindow'
 
 describe('dashboard window parsing and UTC boundaries', () => {
@@ -25,7 +27,7 @@ describe('dashboard window parsing and UTC boundaries', () => {
     expect(isDashboardWindow(Number(value))).toBe(true)
   })
 
-  it.each(['0', '-7', '7.0', '7.5', '31', 'all', ' 7', '7 '])(
+  it.each(['0', '-7', '7.0', '7.5', '31', ' 7', '7 '])(
     'rejects unsupported or non-canonical URL value %s without coercion',
     (value) => {
       expect(parseDashboardWindow(value)).toBe(14)
@@ -75,6 +77,46 @@ describe('dashboard window parsing and UTC boundaries', () => {
     expect(dates.at(-1)).toBe('2026-07-20')
     expect(DASHBOARD_WINDOWS).toContain(days)
   })
+
+  it("accepts the canonical 'all' window without coercing it to a numeric value", () => {
+    expect(DASHBOARD_WINDOWS).toEqual([7, 14, 30, 'all'])
+    expect(isDashboardWindow('all')).toBe(true)
+    expect(parseDashboardWindow('all')).toBe('all')
+    expect(isDashboardWindow('ALL')).toBe(false)
+    expect(parseDashboardWindow('all ')).toBe(14)
+  })
+
+  it('computes All Time bounds from the oldest explicit timestamp and normalizes both dates to UTC', () => {
+    const now = new Date('2026-07-20T15:42:11.123Z')
+    const bounds = getDashboardWindowBounds('all', now, Date.parse('2026-07-18T23:30:00-04:00'))
+    expect(bounds.start.toISOString()).toBe('2026-07-19T00:00:00.000Z')
+    expect(bounds.end.toISOString()).toBe(now.toISOString())
+  })
+
+  it('returns ascending zero-filled All Time buckets from the oldest UTC day through today', () => {
+    expect(buildDashboardDateBuckets('all', new Date('2026-07-20T12:00:00Z'), Date.parse('2026-07-17T23:30:00-04:00'))).toEqual([
+      '2026-07-18', '2026-07-19', '2026-07-20',
+    ])
+  })
+
+  it('returns no All Time buckets when the oldest timestamp is missing, invalid, or non-finite', () => {
+    expect(buildDashboardDateBuckets('all', new Date('2026-07-20T00:00:00Z'))).toEqual([])
+    expect(buildDashboardDateBuckets('all', new Date('2026-07-20T00:00:00Z'), Number.NaN)).toEqual([])
+    expect(buildDashboardDateBuckets('all', new Date('2026-07-20T00:00:00Z'), Infinity)).toEqual([])
+  })
+
+  it('caps ancient All Time projections while retaining the newest displayed day', () => {
+    const dates = buildDashboardDateBuckets('all', new Date('2026-07-20T00:00:00Z'), Date.parse('1900-01-01T00:00:00Z'))
+    expect(dates).toHaveLength(MAX_DASHBOARD_BUCKETS)
+    expect(dates.at(-1)).toBe('2026-07-20')
+    expect(dates).toEqual([...dates].sort())
+  })
+
+  it.each([[7, '7 days'], [14, '14 days'], [30, '30 days'], ['all', 'all time']] as const)(
+    'returns the canonical prose label for %s', (window, label) => {
+      expect(getDashboardWindowLabel(window)).toBe(label)
+    }
+  )
 })
 
 describe('dashboard zero-data predicates', () => {

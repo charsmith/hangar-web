@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { Activity, CheckCircle, DollarSign, Play, TrendingUp } from 'lucide-react'
 import { useModelStats, useRuns, useStats } from '@/lib/api'
 import { formatCost } from '@/lib/utils'
-import { parseDashboardWindow, hasCharterData, hasCostData, hasRunData, type DashboardWindow } from '@/lib/utils/dashboardWindow'
+import { parseDashboardWindow, getDashboardWindowLabel, hasCharterData, hasCostData, hasRunData, type DashboardWindow } from '@/lib/utils/dashboardWindow'
 import { RecentRunsTable } from '@/components/runs/RecentRunsTable'
 import { RunsPerDayChart } from '@/components/charts/RunsPerDayChart'
 import { CostPerDayChart } from '@/components/charts/CostPerDayChart'
@@ -30,7 +30,8 @@ function ChartCard({ title, children }: { title: string; children: React.ReactNo
   return <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4"><h3 className="mb-4 text-sm font-medium text-[oklch(0.95_0.005_250)]">{title}</h3>{children}</div>
 }
 function NoData({ window }: { window: DashboardWindow }) {
-  return <div className="flex h-48 items-center justify-center text-sm text-[oklch(0.40_0.010_250)]">No data for the last {window} days</div>
+  const label = getDashboardWindowLabel(window)
+  return <div className="flex h-48 items-center justify-center text-sm text-[oklch(0.40_0.010_250)]">{window === 'all' ? 'No data for all time' : `No data for the last ${label}`}</div>
 }
 
 export function DashboardContent() {
@@ -58,7 +59,7 @@ export function DashboardContent() {
 
   return <div className="space-y-6 p-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><h1 className="text-xl font-semibold text-[oklch(0.95_0.005_250)]">Dashboard</h1><p className="mt-0.5 text-sm text-[oklch(0.58_0.010_250)]">Overview of charter run activity for the last {window} days</p></div>
+      <div><h1 className="text-xl font-semibold text-[oklch(0.95_0.005_250)]">Dashboard</h1><p className="mt-0.5 text-sm text-[oklch(0.58_0.010_250)]">Overview of charter run activity for {getDashboardWindowLabel(window)}</p></div>
       <TimeWindowSelector value={window} onChange={updateWindow} onClear={clearWindow} />
     </div>
 
@@ -74,10 +75,10 @@ export function DashboardContent() {
     {isLoading && <div className="grid grid-cols-1 gap-4 lg:grid-cols-2"><Skeleton className="h-56" /><Skeleton className="h-56" /></div>}
     {stats && !isLoading && <>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <ChartCard title={`Runs per day (last ${window} days)`}>{hasRunData(stats.runsByDay) ? <RunsPerDayChart data={stats.runsByDay} /> : <NoData window={window} />}</ChartCard>
-        <ChartCard title={`Cost per day (last ${window} days)`}>{hasCostData(stats.costByDay) ? <CostPerDayChart data={stats.costByDay} /> : <NoData window={window} />}</ChartCard>
+        <ChartCard title={`Runs per day (${getDashboardWindowLabel(window)})`}>{hasRunData(stats.runsByDay) ? <RunsPerDayChart data={stats.runsByDay} /> : <NoData window={window} />}</ChartCard>
+        <ChartCard title={`Cost per day (${getDashboardWindowLabel(window)})`}>{hasCostData(stats.costByDay) ? <CostPerDayChart data={stats.costByDay} /> : <NoData window={window} />}</ChartCard>
       </div>
-      <ChartCard title={`Top charters (last ${window} days)`}>{hasCharterData(stats.runsByCharter) ? <RunsByCharterChart data={stats.runsByCharter} /> : <NoData window={window} />}</ChartCard>
+      <ChartCard title={`Top charters (${getDashboardWindowLabel(window)})`}>{hasCharterData(stats.runsByCharter) ? <RunsByCharterChart data={stats.runsByCharter} /> : <NoData window={window} />}</ChartCard>
     </>}
 
     <ModelBreakdownSection window={window} modelData={modelData} modelLoading={modelLoading} modelError={modelError} />

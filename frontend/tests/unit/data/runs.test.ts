@@ -797,6 +797,91 @@ describe('listRunsPage taskProgress enrichment', () => {
 
 // Selected dashboard projections intentionally use a typed UTC interval while Active Now
 // remains a full-snapshot status count. These cases are expected to fail before implementation.
+describe('All Time dashboard run window', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-07-20T12:00:00.000Z'))
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.mkdirSync(root, { recursive: true })
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  function allTimeRun(runId: string, started: string, overrides: Record<string, unknown> = {}) {
+    writeManifest(root, 'all-time', runId, {
+      charter: 'all-time', kind: 'team', run_id: runId, task: runId,
+      started, completed: started, outcome: 'success', team_state: 'completed', members: [],
+      usage: { total_cost: 2, per_agent: [] }, ...overrides,
+    })
+  }
+
+  it('includes recent and historical runs in All Time totals, charter rows, success rate, cost, and daily data', async () => {
+    allTimeRun('old', '2026-01-01T00:00:00.000Z', { usage: { total_cost: 7, per_agent: [] } })
+    allTimeRun('recent', '2026-07-19T00:00:00.000Z', { usage: { total_cost: 5, per_agent: [] } })
+    const { getStats } = await data()
+    const stats = getStats('all' as never) as Record<string, unknown>
+    expect(stats.totalRuns).toBe(2)
+    expect(stats.totalCost).toBe(12)
+    expect(stats.successRate).toBe(100)
+    expect(stats.runsByCharter).toEqual([expect.objectContaining({ charter: 'all-time', count: 2 })])
+    expect(stats.runsByDay).toEqual(expect.arrayContaining([
+      expect.objectContaining({ date: '2026-01-01', total: 1 }),
+      expect.objectContaining({ date: '2026-07-19', total: 1 }),
+    ]))
+  })
+
+  it('starts All Time rows at the oldest valid UTC day, fills gaps, and ends on today', async () => {
+    allTimeRun('old', '2026-07-17T23:30:00-04:00')
+    allTimeRun('new', '2026-07-20T11:00:00.000Z')
+    const { getStats } = await data()
+    const stats = getStats('all' as never) as Record<string, unknown>
+    const days = stats.runsByDay as Array<Record<string, unknown>>
+    expect(days.map((day) => day.date)).toEqual(['2026-07-18', '2026-07-19', '2026-07-20'])
+    expect(days[1]).toMatchObject({ total: 0 })
+  })
+
+  it('excludes malformed, timezone-less, invalid, future, and exact-captured-now starts from All Time', async () => {
+    allTimeRun('valid', '2026-07-19T00:00:00.000Z', { usage: { total_cost: 3, per_agent: [] } })
+    for (const [id, started] of [
+      ['space', '2026-07-19 00:00:00Z'],
+      ['timezone-less', '2026-07-19T00:00:00'],
+      ['invalid', '2026-02-30T00:00:00.000Z'],
+      ['future', '2026-07-21T00:00:00.000Z'],
+      ['exact-now', '2026-07-20T12:00:00.000Z'],
+    ]) allTimeRun(id, started, { usage: { total_cost: 99, per_agent: [] } })
+    const { getStats } = await data()
+    const stats = getStats('all' as never) as Record<string, unknown>
+    expect(stats.totalRuns).toBe(1)
+    expect(stats.totalCost).toBe(3)
+    expect((stats.runsByCharter as Array<Record<string, unknown>>)[0].count).toBe(1)
+  })
+
+  it('returns zero KPIs and empty daily arrays when All Time has no valid starts', async () => {
+    allTimeRun('invalid', '2026-02-30T00:00:00.000Z')
+    allTimeRun('future', '2026-07-21T00:00:00.000Z')
+    const { getStats } = await data()
+    const stats = getStats('all' as never) as Record<string, unknown>
+    expect(stats).toMatchObject({ totalRuns: 0, totalCost: 0, successRate: 0, runsByCharter: [], runsByDay: [], costByDay: [] })
+  })
+
+  it('keeps an ancient All Time run in aggregates, caps daily rows, and folds it into the first row', async () => {
+    allTimeRun('ancient', '1900-01-01T00:00:00.000Z', { usage: { total_cost: 11, per_agent: [] } })
+    const { getStats } = await data()
+    const stats = getStats('all' as never) as Record<string, unknown>
+    const days = stats.runsByDay as Array<Record<string, unknown>>
+    expect(stats.totalRuns).toBe(1)
+    expect(stats.totalCost).toBe(11)
+    expect(days).toHaveLength(3660)
+    expect(days[0].total).toBe(1)
+  })
+
+  it('keeps an old active run in global Active Now even when its history is ancient', async () => {
+    allTimeRun('old-running', '2020-01-01T00:00:00.000Z', { completed: null, outcome: null, team_state: 'running' })
+    const { getStats } = await data()
+    expect((getStats('all' as never) as Record<string, unknown>).activeRuns).toBe(1)
+  })
+})
+
 describe('selected dashboard run windows', () => {
   function runManifest(runId: string, started: string, overrides: Record<string, unknown> = {}) {
     writeManifest(root, 'windowed', runId, {

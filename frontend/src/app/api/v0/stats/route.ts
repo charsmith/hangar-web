@@ -10,6 +10,7 @@ function parseWindow(request: NextRequest): DashboardWindow | null {
   if (values.length > 1) return null
   if (values.length === 0) return DEFAULT_DASHBOARD_WINDOW
   const value = values[0]
+  if (value === 'all') return 'all'
   if (value !== '7' && value !== '14' && value !== '30') return null
   const parsed = Number(value)
   return isDashboardWindow(parsed) ? parsed : null

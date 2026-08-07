@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isValidTimestamp, resolveActualRunTiming } from '@/lib/utils/runTiming'
+import { getValidStartedTimestamp, isValidTimestamp, resolveActualRunTiming } from '@/lib/utils/runTiming'
 
 describe('run timing validation', () => {
   it.each([
@@ -43,5 +43,22 @@ describe('run timing validation', () => {
     ['2026-07-11T00:00:00Z', '2026-07-11T00:00:00.001Z'],
   ])('accepts zero and positive finite durations', (started, completed) => {
     expect(resolveActualRunTiming(started, completed).durationMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('returns only a finite, explicitly zoned started instant strictly before the captured now', () => {
+    const nowMs = Date.parse('2026-07-20T12:00:00.000Z')
+    expect(getValidStartedTimestamp('2026-07-20T11:59:59.999Z', nowMs)).toBe(nowMs - 1)
+    expect(getValidStartedTimestamp('2026-07-20T07:59:59-04:00', nowMs)).toBe(nowMs - 1_000)
+  })
+
+  it.each([
+    '2026-07-20T12:00:00.000Z',
+    '2026-07-20T12:00:01.000Z',
+    '2026-07-20 11:00:00Z',
+    '2026-07-20T11:00:00',
+    '2026-02-30T00:00:00Z',
+    'not-a-timestamp',
+  ])('rejects started values that are not strictly earlier than now or not canonical ISO timestamps: %s', (value) => {
+    expect(getValidStartedTimestamp(value, Date.parse('2026-07-20T12:00:00.000Z'))).toBeNull()
   })
 })

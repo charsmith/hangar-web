@@ -1072,6 +1072,79 @@ describe('costByDay shape', () => {
   })
 })
 
+describe('All Time model statistics', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-07-20T12:00:00.000Z'))
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.mkdirSync(root, { recursive: true })
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  function allTimeModelRun(id: string, started: string, cost: number, model = 'claude-sonnet-4-6', perAgent = true) {
+    writeManifest(root, 'all-models', id, {
+      charter: 'all-models', kind: 'team', run_id: id, task: id, started,
+      completed: started, outcome: 'success', team_state: 'completed', members: [],
+      usage: {
+        total_cost: cost,
+        per_agent: perAgent ? [{ agent: 'coder', model, usage: { cost, turns: 1, input: 10, output: 20, cacheRead: 0, cacheWrite: 0 } }] : [],
+      },
+    })
+  }
+
+  it('includes old and recent model usage in All Time aggregate totals', async () => {
+    allTimeModelRun('old', '2026-01-01T00:00:00.000Z', 7)
+    allTimeModelRun('recent', '2026-07-19T00:00:00.000Z', 5)
+    const { getModelStats } = await data()
+    const result = getModelStats('all' as never)
+    expect(result.models.reduce((sum, model) => sum + model.cost, 0)).toBe(12)
+    expect(result.models.find((model) => model.model === 'Sonnet 4.6')?.runs).toBe(2)
+  })
+
+  it('uses the oldest valid run, including a model-less run, for leading All Time cost rows', async () => {
+    allTimeModelRun('old-model-less', '2026-07-17T23:30:00-04:00', 0, 'claude-sonnet-4-6', false)
+    allTimeModelRun('new-model', '2026-07-20T01:00:00.000Z', 3)
+    const { getModelStats } = await data()
+    const result = getModelStats('all' as never)
+    expect(result.costByDay.map((entry) => entry.date)).toEqual(['2026-07-18', '2026-07-19', '2026-07-20'])
+    expect(result.costByDay[0].costs).toEqual([])
+    expect(result.costByDay[1].costs).toEqual([])
+    expect(result.costByDay[2].costs).toEqual([{ model: 'Sonnet 4.6', cost: 3 }])
+  })
+
+  it('excludes malformed, timezone-less, invalid, future, and exact-now model records', async () => {
+    allTimeModelRun('valid', '2026-07-19T00:00:00.000Z', 3)
+    for (const [id, started] of [
+      ['space', '2026-07-19 00:00:00Z'],
+      ['timezone-less', '2026-07-19T00:00:00'],
+      ['invalid', '2026-02-30T00:00:00.000Z'],
+      ['future', '2026-07-21T00:00:00.000Z'],
+      ['exact-now', '2026-07-20T12:00:00.000Z'],
+    ]) allTimeModelRun(id, started, 99)
+    const { getModelStats } = await data()
+    const result = getModelStats('all' as never)
+    expect(result.models.reduce((sum, model) => sum + model.cost, 0)).toBe(3)
+    expect(result.costByDay).toHaveLength(2)
+  })
+
+  it('returns empty models and costByDay for invalid or future-only All Time records', async () => {
+    allTimeModelRun('invalid', '2026-02-30T00:00:00.000Z', 5)
+    allTimeModelRun('future', '2026-07-21T00:00:00.000Z', 5)
+    const { getModelStats } = await data()
+    expect(getModelStats('all' as never)).toEqual({ models: [], costByDay: [] })
+  })
+
+  it('keeps ancient model totals while capping All Time daily rows at 3660', async () => {
+    allTimeModelRun('ancient', '1900-01-01T00:00:00.000Z', 11)
+    const { getModelStats } = await data()
+    const result = getModelStats('all' as never)
+    expect(result.models.reduce((sum, model) => sum + model.cost, 0)).toBe(11)
+    expect(result.costByDay).toHaveLength(3660)
+    expect(result.costByDay[0].costs).toEqual([{ model: 'Sonnet 4.6', cost: 11 }])
+  })
+})
+
 // Explicit selected-window model projections and zero-cost preservation.
 describe('selected model windows and zero-cost rows', () => {
   function modelRun(id: string, started: string, cost: number | null, model = 'claude-sonnet-4-6') {

@@ -32,6 +32,29 @@ describe('GET /api/v0/stats selected windows', () => {
     expect(getStats).toHaveBeenCalledWith(days)
   })
 
+  it('accepts canonical window=all and forwards it without changing the payload', async () => {
+    const fixture = { totalRuns: 20, runsByDay: [{ date: '2026-01-01', total: 1 }] }
+    getStats.mockReturnValue(fixture)
+    const { response, body } = await invoke('?window=all')
+    expect(response.status).toBe(200)
+    expect(body).toEqual(fixture)
+    expect(getStats).toHaveBeenCalledWith('all')
+  })
+
+  it.each(['all ', 'ALL', 'All'])('rejects noncanonical All Time query value %s', async (value) => {
+    const { response, body } = await invoke(`?window=${encodeURIComponent(value)}`)
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Invalid window' })
+    expect(getStats).not.toHaveBeenCalled()
+  })
+
+  it('rejects duplicate All Time parameters before calling the data layer', async () => {
+    const { response, body } = await invoke('?window=all&window=all')
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Invalid window' })
+    expect(getStats).not.toHaveBeenCalled()
+  })
+
   it.each(['7&window=14', '0', '-1', '7.5', '31', 'wat'])(
     'rejects duplicate or invalid window query %s before filesystem access',
     async (value) => {

@@ -22,7 +22,7 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/components/charts/RunsPerDayChart', () => ({ RunsPerDayChart: () => <div data-testid="runs-chart" /> }))
 vi.mock('@/components/charts/CostPerDayChart', () => ({ CostPerDayChart: () => <div data-testid="cost-chart" /> }))
 vi.mock('@/components/charts/RunsByCharterChart', () => ({ RunsByCharterChart: () => <div data-testid="charter-chart" /> }))
-vi.mock('@/components/dashboard/ModelBreakdownSection', () => ({ ModelBreakdownSection: ({ window }: { window?: number }) => <div data-testid="model-section">model {window ?? 14}</div> }))
+vi.mock('@/components/dashboard/ModelBreakdownSection', () => ({ ModelBreakdownSection: ({ window }: { window?: number | 'all' }) => <div data-testid="model-section">model {window ?? 14}</div> }))
 vi.mock('@/components/runs/RecentRunsTable', () => ({ RecentRunsTable: () => <div data-testid="recent-runs">recent runs</div> }))
 
 const stats = {
@@ -77,6 +77,15 @@ describe('dashboard selected window and URL state', () => {
     expect(screen.getByRole('button', { name: new RegExp(`${selected}d`, 'i') })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it("restores window=all on reload, passes it to both hooks, and presses All Time", async () => {
+    state.rawWindow = 'all'
+    const DashboardContent = await content()
+    render(<DashboardContent />)
+    expect(state.useStats).toHaveBeenCalledWith('all')
+    expect(state.useModelStats).toHaveBeenCalledWith('all')
+    expect(screen.getByRole('button', { name: /all time/i })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('falls back from an invalid URL value without throwing or requesting an invalid key', async () => {
     state.rawWindow = 'wat'
     const DashboardContent = await content()
@@ -92,6 +101,14 @@ describe('dashboard selected window and URL state', () => {
     fireEvent.click(screen.getByRole('button', { name: /30d/i }))
     expect(state.replace).toHaveBeenCalledWith(expect.stringContaining('project=hangar'), { scroll: false })
     expect(state.replace).toHaveBeenCalledWith(expect.stringContaining('window=30'), { scroll: false })
+  })
+
+  it('selects All Time with its canonical URL while preserving unrelated query parameters', async () => {
+    const DashboardContent = await content()
+    render(<DashboardContent />)
+    fireEvent.click(screen.getByRole('button', { name: /all time/i }))
+    expect(state.replace).toHaveBeenCalledWith(expect.stringContaining('project=hangar'), { scroll: false })
+    expect(state.replace).toHaveBeenCalledWith(expect.stringContaining('window=all'), { scroll: false })
   })
 
   it('Clear removes only window and returns to implicit fourteen-day selection', async () => {
@@ -111,13 +128,22 @@ describe('dashboard selected window and URL state', () => {
     expect(state.replace).not.toHaveBeenCalled()
   })
 
+  it('does not navigate when selecting already active All Time', async () => {
+    state.rawWindow = 'all'
+    const DashboardContent = await content()
+    render(<DashboardContent />)
+    fireEvent.click(screen.getByRole('button', { name: /all time/i }))
+    expect(state.replace).not.toHaveBeenCalled()
+  })
+
   it('exposes accessible pressed state and keyboard activation for every window button', async () => {
     const DashboardContent = await content()
     render(<DashboardContent />)
-    for (const name of [/7d/i, /14d/i, /30d/i]) {
+    for (const name of [/7d/i, /14d/i, /30d/i, /all time/i]) {
       const button = screen.getByRole('button', { name })
       expect(button).toHaveAttribute('aria-pressed')
       fireEvent.keyDown(button, { key: 'Enter' })
+      fireEvent.keyDown(button, { key: ' ' })
     }
     expect(state.replace).toHaveBeenCalled()
   })
@@ -148,6 +174,15 @@ describe('dashboard independent loading, errors, and zero states', () => {
     render(<DashboardContent />)
     expect(screen.getByText('Total runs')).toBeInTheDocument()
     expect(screen.getByTestId('recent-runs')).toBeInTheDocument()
+  })
+
+  it('uses the shared all-time label in no-data copy', async () => {
+    state.rawWindow = 'all'
+    state.useStats.mockReturnValue({ data: { ...stats, runsByDay: [{ ...stats.runsByDay[0], total: 0 }], costByDay: [{ date: '2026-07-20', cost: 0 }], runsByCharter: [] }, isLoading: false })
+    const DashboardContent = await content()
+    render(<DashboardContent />)
+    expect(screen.getAllByText(/No data for all time/i).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/overview of charter run activity for all time/i)).toBeInTheDocument()
   })
 
   it.each([7, 14, 30] as const)('shows selected-window no-data messages for all-zero daily data at %s days', async (days) => {

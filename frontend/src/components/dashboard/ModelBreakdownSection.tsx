@@ -8,7 +8,7 @@ import { CostByModelDonutChart } from '@/components/charts/CostByModelDonutChart
 import { CostByModelStackedChart } from '@/components/charts/CostByModelStackedChart'
 import { formatCost } from '@/lib/utils'
 import type { DashboardWindow, ModelUsageStat } from '@/lib/types/run'
-import { hasModelDailyCost } from '@/lib/utils/dashboardWindow'
+import { getDashboardWindowLabel, hasModelDailyCost } from '@/lib/utils/dashboardWindow'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -374,16 +374,17 @@ function ModelBreakdownView({ window, data, isLoading, error }: ModelBreakdownVi
   }
   if (!data) return <></>
   if (data.models.length === 0) {
-    return <div className="rounded-lg border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-6 text-center text-sm text-[oklch(0.58_0.010_250)]">No model data for the last {window} days.</div>
+    return <div className="rounded-lg border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-6 text-center text-sm text-[oklch(0.58_0.010_250)]">{window === 'all' ? 'No model data for all time' : `No model data for the last ${getDashboardWindowLabel(window)}.`}</div>
   }
 
   const displayModels = buildDisplayModels(data.models)
+  const windowLabel = getDashboardWindowLabel(window)
 
   return (
     <div className="space-y-4">
       <div>
         <h2 className="text-sm font-medium text-[oklch(0.95_0.005_250)] mb-1">
-          Cost by model (last {window} days)
+          Cost by model ({windowLabel})
         </h2>
         <p className="text-xs text-[oklch(0.58_0.010_250)]">
           Aggregated from team and chain runs
@@ -401,12 +402,12 @@ function ModelBreakdownView({ window, data, isLoading, error }: ModelBreakdownVi
         </div>
         <div className="rounded-[var(--radius-lg)] border border-[oklch(0.25_0.010_250)] bg-[oklch(0.13_0.015_250)] p-4">
           <h3 className="text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider mb-3">
-            Daily cost (last {window} days)
+            Daily cost ({windowLabel})
           </h3>
           {hasModelDailyCost(data.costByDay) ? (
             <CostByModelStackedChart costByDay={data.costByDay} displayModels={displayModels} window={window} />
           ) : (
-            <div className="flex h-[200px] items-center justify-center text-sm text-[oklch(0.40_0.010_250)]">No data for the last {window} days</div>
+            <div className="flex h-[200px] items-center justify-center text-sm text-[oklch(0.40_0.010_250)]">{window === 'all' ? 'No data for all time' : `No data for the last ${windowLabel}`}</div>
           )}
         </div>
       </div>

@@ -4,7 +4,7 @@ import path from 'path'
 import { assertSafeComponent, resolveExistingContainedPath, resolveRunDir, PathSafetyError } from './pathSafety'
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
-import { isValidTimestamp } from '../utils/runTiming'
+import { getValidStartedTimestamp, isValidTimestamp } from '../utils/runTiming'
 import { computeTaskProgress } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
 import { resolveActualRunTiming } from '../utils/runTiming'
@@ -659,18 +659,25 @@ export function getRunOutput(charter: string, runId: string): string | null {
 }
 
 export function getStats(window: DashboardWindow = 14): DashboardStats {
-  // Keep one current snapshot for both the historical projection and global Active Now.
+  // Keep one captured current instant for both historical validation and global Active Now.
   const all = collectAllRuns()
   const now = new Date()
-  const { start, end } = getDashboardWindowBounds(window, now)
-  const startedInWindow = (run: RunSummary): boolean => {
-    const timestamp = Date.parse(run.started)
-    return Number.isFinite(timestamp) && timestamp >= start.getTime() && timestamp < end.getTime()
-  }
-  const windowRuns = all.filter(startedInWindow)
+  const nowMs = now.getTime()
+  const validRuns = all
+    .map((run) => ({ run, timestamp: getValidStartedTimestamp(run.started, nowMs) }))
+    .filter((entry): entry is { run: RunSummary; timestamp: number } => entry.timestamp !== null)
+  const oldestStartedAtMs = validRuns.reduce<number | undefined>(
+    (oldest, entry) => oldest === undefined ? entry.timestamp : Math.min(oldest, entry.timestamp),
+    undefined,
+  )
+  const { start, end } = getDashboardWindowBounds(window, now, oldestStartedAtMs)
+  const windowRuns = validRuns
+    .filter((entry) => window === 'all' || (entry.timestamp >= start.getTime() && entry.timestamp < end.getTime()))
+    .map((entry) => entry.run)
   const eligible = windowRuns.map(getSuccessContribution).filter((item) => item.eligible)
   const successes = eligible.filter((item) => item.successful).length
-  const dates = buildDashboardDateBuckets(window, now)
+  const dates = buildDashboardDateBuckets(window, now, oldestStartedAtMs)
+  const firstDate = dates[0]
   const dayMap = new Map<string, RunsByDay>()
   const costMap = new Map<string, number>()
   for (const date of dates) {
@@ -680,10 +687,13 @@ export function getStats(window: DashboardWindow = 14): DashboardStats {
     })
     costMap.set(date, 0)
   }
-  for (const run of windowRuns) {
-    const date = new Date(Date.parse(run.started)).toISOString().slice(0, 10)
+  for (const entry of validRuns) {
+    if (window !== 'all' && (entry.timestamp < start.getTime() || entry.timestamp >= end.getTime())) continue
+    const actualDate = new Date(entry.timestamp).toISOString().slice(0, 10)
+    const date = window === 'all' && firstDate !== undefined && actualDate < firstDate ? firstDate : actualDate
     const bucket = dayMap.get(date)
     if (!bucket) continue
+    const run = entry.run
     if (run.status in bucket) bucket[run.status]++
     bucket.total++
     if (run.result === 'success') bucket.success++
@@ -705,9 +715,10 @@ export function getStats(window: DashboardWindow = 14): DashboardStats {
     })
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
+  const todayDate = new Date(nowMs).toISOString().slice(0, 10)
   return {
     totalRuns: windowRuns.length,
-    runsToday: windowRuns.filter((run) => run.started && new Date(Date.parse(run.started)).toISOString().slice(0, 10) === end.toISOString().slice(0, 10)).length,
+    runsToday: windowRuns.filter((run) => new Date(getValidStartedTimestamp(run.started, nowMs) as number).toISOString().slice(0, 10) === todayDate).length,
     successRate: eligible.length ? (successes * 100) / eligible.length : 0,
     totalCost: windowRuns.reduce((sum, run) => sum + (run.cost ?? 0), 0),
     activeRuns: all.filter((run) => isActiveStatus(run.status)).length,

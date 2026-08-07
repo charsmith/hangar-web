@@ -6,6 +6,7 @@ import type { AgentDefinition, CharterDetail, CharterSummary } from './types/cha
 import type { AgentSession } from './types/session'
 import type { RunCommits, CommitDetailEnvelope } from './types/commits'
 import { isValidTimestamp } from './utils/runTiming'
+import { isDashboardWindow } from './utils/dashboardWindow'
 
 const BASE = '/api/v0'
 export const ACTIVE_POLL_INTERVAL_MS = 5_000
@@ -91,9 +92,9 @@ function queryKey(pathname: string, query: Record<string, string | number | null
 export function useStats(window?: DashboardWindow, config?: SWRConfiguration<DashboardStats>): ReturnType<typeof useSWR<DashboardStats>>
 export function useStats(config?: SWRConfiguration<DashboardStats>): ReturnType<typeof useSWR<DashboardStats>>
 export function useStats(windowOrConfig?: DashboardWindow | SWRConfiguration<DashboardStats>, config?: SWRConfiguration<DashboardStats>) {
-  const window = typeof windowOrConfig === 'number' ? windowOrConfig : undefined
-  const swrConfig = typeof windowOrConfig === 'number' ? config : windowOrConfig
-  const key = window === undefined || window === 14 ? `${BASE}/stats` : queryKey('/stats', { window })
+  const selectedWindow = isDashboardWindow(windowOrConfig) ? windowOrConfig : undefined
+  const swrConfig = selectedWindow === undefined ? windowOrConfig as SWRConfiguration<DashboardStats> | undefined : config
+  const key = selectedWindow === undefined || selectedWindow === 14 ? `${BASE}/stats` : queryKey('/stats', { window: selectedWindow })
   return useSWR<DashboardStats>(key, fetcher, collectionConfig(swrConfig))
 }
 export interface RunsQuery { charter?: string; project?: string | null; search?: string; status?: DisplayStatus; page?: number; page_size?: number }
@@ -170,8 +171,8 @@ export function useRunAgent(charter: string, runId: string, cname: string | null
 export function useModelStats(window?: DashboardWindow, config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
 export function useModelStats(config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
 export function useModelStats(windowOrConfig?: DashboardWindow | SWRConfiguration<ModelStats>, config?: SWRConfiguration<ModelStats>) {
-  const window = typeof windowOrConfig === 'number' ? windowOrConfig : undefined
-  const swrConfig = typeof windowOrConfig === 'number' ? config : windowOrConfig
-  const key = window === undefined || window === 14 ? `${BASE}/model-stats` : queryKey('/model-stats', { window })
+  const selectedWindow = isDashboardWindow(windowOrConfig) ? windowOrConfig : undefined
+  const swrConfig = selectedWindow === undefined ? windowOrConfig as SWRConfiguration<ModelStats> | undefined : config
+  const key = selectedWindow === undefined || selectedWindow === 14 ? `${BASE}/model-stats` : queryKey('/model-stats', { window: selectedWindow })
   return useSWR<ModelStats>(key, fetcher, collectionConfig(swrConfig))
 }

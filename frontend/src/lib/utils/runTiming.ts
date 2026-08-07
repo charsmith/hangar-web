@@ -1,3 +1,9 @@
+export function getValidStartedTimestamp(value: unknown, nowMs: number): number | null {
+  if (!isValidTimestamp(value)) return null
+  const timestamp = new Date(value).getTime()
+  return Number.isFinite(timestamp) && Number.isFinite(nowMs) && timestamp < nowMs ? timestamp : null
+}
+
 export interface ActualRunTiming {
   completedAt: Date | null
   durationMs: number | null
