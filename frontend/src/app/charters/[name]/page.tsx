@@ -13,7 +13,7 @@ import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
-import { truncate, shortRunId } from '@/lib/utils'
+import { truncate, shortRunId, durationDescriptionId } from '@/lib/utils'
 
 interface PageProps {
   params: Promise<{ name: string }>
@@ -213,7 +213,12 @@ export default function CharterDetailPage({ params }: PageProps) {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <DurationDisplay durationMs={run.durationMs} />
+                      <DurationDisplay
+                        durationMs={run.durationMs}
+                        breakdown={run.durationBreakdown}
+                        descriptionId={durationDescriptionId(charter.name, run.run_id)}
+                        estimateLabel={run.durationBreakdown?.wallClockQuality === 'heuristic' ? 'Snapshot estimate' : undefined}
+                      />
                     </td>
                     <td className="px-4 py-3 text-xs text-[oklch(0.58_0.010_250)]">
                       <>{formatDistanceToNow(new Date(run.lastActivityAt), { addSuffix: true })}
