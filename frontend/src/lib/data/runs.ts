@@ -5,7 +5,7 @@ import { assertSafeComponent, resolveExistingContainedPath, resolveRunDir, PathS
 import type { TaskLedger, TaskSubtask, StepStats, StepTimingSample, AssigneeStats } from '../types/task'
 import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { getValidStartedTimestamp, isValidTimestamp } from '../utils/runTiming'
-import { computeTaskProgress } from '../utils/retryChains'
+import { computeTaskProgress, buildLogicalTasks } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
 import { deriveRunDurationBreakdown, type DurationIntervalInput } from '../utils/durationBreakdown'
 import { buildDashboardDateBuckets, getDashboardWindowBounds } from '../utils/dashboardWindow'
@@ -410,7 +410,7 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
   const ledger = getRunTaskLedger(manifest.charter, collectionRunId)
   if (ledger && ledger.subtasks.length > 0) {
     const progress = computeTaskProgress(ledger.subtasks)
-    if (progress.total > 0) taskProgress = progress
+    if (progress.total > 0) taskProgress = { ...progress, subtasks: ledger.subtasks.map((subtask) => ({ ...subtask })) }
   }
 
   const processingIntervals = taskProcessingIntervals(ledger)
@@ -920,6 +920,9 @@ function normalizeUnversionedSubtask(value: unknown, index: number): TaskSubtask
   if (typeof rec['started_at'] === 'string') result.started_at = rec['started_at']
   if (typeof rec['completed_at'] === 'string') result.completed_at = rec['completed_at']
   if (typeof rec['retry_of'] === 'string') result.retry_of = rec['retry_of']
+  if (typeof rec['wallDurationMs'] === 'number') result.wallDurationMs = rec['wallDurationMs']
+  if (typeof rec['activeDurationMs'] === 'number') result.activeDurationMs = rec['activeDurationMs']
+  if (rec['durationSource'] === 'task-ledger' || rec['durationSource'] === 'member-usage' || rec['durationSource'] === 'wall-clock') result.durationSource = rec['durationSource']
   return result
 }
 
@@ -940,6 +943,9 @@ function validateV1Subtask(value: unknown): TaskSubtask | null {
   if (value['started_at'] !== undefined && typeof value['started_at'] !== 'string') return null
   if (value['completed_at'] !== undefined && typeof value['completed_at'] !== 'string') return null
   if (value['retry_of'] !== undefined && typeof value['retry_of'] !== 'string') return null
+  if (value['wallDurationMs'] !== undefined && typeof value['wallDurationMs'] !== 'number') return null
+  if (value['activeDurationMs'] !== undefined && typeof value['activeDurationMs'] !== 'number') return null
+  if (value['durationSource'] !== undefined && value['durationSource'] !== 'task-ledger' && value['durationSource'] !== 'member-usage' && value['durationSource'] !== 'wall-clock') return null
   const subtask: TaskSubtask = {
     id: value['id'] as string,
     step: value['step'] as string,
@@ -950,6 +956,9 @@ function validateV1Subtask(value: unknown): TaskSubtask | null {
   if (typeof value['started_at'] === 'string') subtask.started_at = value['started_at']
   if (typeof value['completed_at'] === 'string') subtask.completed_at = value['completed_at']
   if (typeof value['retry_of'] === 'string') subtask.retry_of = value['retry_of']
+  if (typeof value['wallDurationMs'] === 'number') subtask.wallDurationMs = value['wallDurationMs']
+  if (typeof value['activeDurationMs'] === 'number') subtask.activeDurationMs = value['activeDurationMs']
+  if (value['durationSource'] === 'task-ledger' || value['durationSource'] === 'member-usage' || value['durationSource'] === 'wall-clock') subtask.durationSource = value['durationSource']
   return subtask
 }
 
@@ -1039,18 +1048,23 @@ export function getCharterStepStats(charter: string): import('../types/task').Ch
     try { runDir = resolveRunDir(getTeamsDir(), charter, runName); if (!fs.statSync(runDir).isDirectory()) continue } catch (error) { if (error instanceof PathSafetyError) continue; continue }
     const ledger = getRunTaskLedger(charter, runName)
     if (!ledger) continue
-    for (const subtask of ledger.subtasks) {
-      if (subtask.status === 'done' && isValidTimestamp(subtask.started_at) && isValidTimestamp(subtask.completed_at)) {
-        const durationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
-        if (!Number.isFinite(durationMs) || durationMs < 0) continue
-        const normalizedStep = normalizeStepLabel(subtask.step)
-        const stepSamples = stepAccumulator.get(normalizedStep) ?? []
-        stepSamples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
-        stepAccumulator.set(normalizedStep, stepSamples)
-        const assigneeSamples = assigneeAccumulator.get(subtask.assignee) ?? []
-        assigneeSamples.push({ durationMs, runId: runName, completedAt: subtask.completed_at })
-        assigneeAccumulator.set(subtask.assignee, assigneeSamples)
-      }
+    for (const component of buildLogicalTasks(ledger.subtasks)) {
+      if (component.status !== 'done') continue
+      const subtask = component.representative
+      if (!isValidTimestamp(subtask.started_at) || !isValidTimestamp(subtask.completed_at)) continue
+      const wallDurationMs = Date.parse(subtask.completed_at) - Date.parse(subtask.started_at)
+      if (!Number.isFinite(wallDurationMs) || wallDurationMs < 0) continue
+      const activeValid = typeof subtask.activeDurationMs === 'number' && Number.isFinite(subtask.activeDurationMs) && subtask.activeDurationMs >= 0 && typeof subtask.wallDurationMs === 'number' && Number.isFinite(subtask.wallDurationMs) && subtask.wallDurationMs > 0 && subtask.activeDurationMs <= subtask.wallDurationMs
+      const durationMs = activeValid ? subtask.activeDurationMs as number : wallDurationMs
+      const durationSource = activeValid ? (subtask.durationSource === 'member-usage' ? 'member-usage' : 'task-ledger') : 'wall-clock'
+      const sample: StepTimingSample = { durationMs, runId: runName, completedAt: subtask.completed_at, wallDurationMs: activeValid ? subtask.wallDurationMs : wallDurationMs, ...(activeValid ? { activeDurationMs: subtask.activeDurationMs } : {}), durationSource }
+      const normalizedStep = normalizeStepLabel(subtask.step)
+      const stepSamples = stepAccumulator.get(normalizedStep) ?? []
+      stepSamples.push(sample)
+      stepAccumulator.set(normalizedStep, stepSamples)
+      const assigneeSamples = assigneeAccumulator.get(subtask.assignee) ?? []
+      assigneeSamples.push(sample)
+      assigneeAccumulator.set(subtask.assignee, assigneeSamples)
     }
   }
   const stepStats: StepStats = {}

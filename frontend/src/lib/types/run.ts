@@ -189,6 +189,8 @@ export interface TaskProgress {
   done: number
   total: number
   runningStep?: RunningStep
+  /** Cloned task-ledger subtasks for list-only composition-aware progress. */
+  subtasks?: import('./task').TaskSubtask[]
 }
 
 export interface RunSummary extends DerivedRunBase {

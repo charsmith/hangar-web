@@ -53,7 +53,7 @@ interface OverviewTabProps {
 }
 
 function OverviewTab({ run, tasksState, stepStatsState, showLiveEta }: OverviewTabProps) {
-  const isActive = run.status === 'starting' || run.status === 'running' || run.status === 'suspended'
+  const isActive = run.status === 'starting' || run.status === 'running'
   const hasValidStart = isValidTimestamp(run.started)
   const hasValidCompletion = isValidTimestamp(run.completed)
 
@@ -69,10 +69,11 @@ function OverviewTab({ run, tasksState, stepStatsState, showLiveEta }: OverviewT
   if (showLiveEta && tasksState.data && stepStatsState.data) {
     const result = computeETA({
       subtasks: tasksState.data.subtasks,
-      stepStats: stepStatsState.data.stepStats,
-      assigneeStats: stepStatsState.data.assigneeStats,
+      stepStats: stepStatsState.data.stepStats ?? {},
+      assigneeStats: stepStatsState.data.assigneeStats ?? {},
       runMedianMs: stepStatsState.data.runMedianMs,
       runStarted: run.started,
+      durationBreakdown: run.durationBreakdown,
     })
     etaRemainingMs = result.hasData ? result.remainingMs : null
   }
@@ -790,6 +791,8 @@ function RunDetailPageInner({ params }: PageProps) {
                   assigneeStats={stepStatsState.data.assigneeStats}
                   runStarted={run?.started ?? ''}
                   runMedianMs={stepStatsState.data.runMedianMs}
+                  durationBreakdown={run?.durationBreakdown}
+                  status={run?.status}
                   showLiveEta={
                     !!run &&
                     (run.status === 'starting' || run.status === 'running') &&

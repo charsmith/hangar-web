@@ -9,6 +9,12 @@ export interface TaskSubtask {
   started_at?: string
   completed_at?: string
   retry_of?: string   // id of the failed predecessor entry; absent on first attempts
+  /** Optional wall-clock duration recorded by the producer. */
+  wallDurationMs?: number
+  /** Optional active-processing duration recorded by the producer. */
+  activeDurationMs?: number
+  /** Provenance for active duration data. */
+  durationSource?: 'task-ledger' | 'member-usage' | 'wall-clock'
 }
 
 export interface TaskLedger {
@@ -17,9 +23,13 @@ export interface TaskLedger {
 }
 
 export interface StepTimingSample {
+  /** Active-scaled duration when a complete decomposition exists, otherwise wall time. */
   durationMs: number
   runId: string
   completedAt: string
+  wallDurationMs?: number
+  activeDurationMs?: number
+  durationSource?: 'task-ledger' | 'member-usage' | 'wall-clock'
 }
 
 export interface StepStatEntry {

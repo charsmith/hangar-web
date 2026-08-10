@@ -54,6 +54,25 @@ describe('GET /api/v0/runs canonical pagination and validation', () => {
     ]))
   })
 
+  it('serializes cloned task progress subtasks and keeps optional timing metadata JSON-safe', async () => {
+    listRunsPage.mockReturnValueOnce({
+      items: [{
+        run_id: 'with-ledger',
+        taskProgress: {
+          done: 1,
+          total: 2,
+          subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'done', wallDurationMs: 10_000, activeDurationMs: 5_000, durationSource: 'task-ledger' }],
+        },
+      }], total: 1, page: 1, page_size: 50,
+    })
+    const { response, body } = await invoke()
+    expect(response.status).toBe(200)
+    expect(body.items).toEqual([expect.objectContaining({
+      taskProgress: expect.objectContaining({ done: 1, total: 2, subtasks: [expect.objectContaining({ id: 'one', activeDurationMs: 5_000 })] }),
+    })])
+    expect(JSON.stringify(body)).not.toContain('undefined')
+  })
+
   it('retains true totals for partial and overflow pages', async () => {
     listRunsPage.mockReturnValueOnce({
       items: [{ run_id: 'last' }],

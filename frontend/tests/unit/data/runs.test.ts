@@ -306,7 +306,29 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-ledger-1')
     expect(item).toBeDefined()
-    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
+    expect(item?.taskProgress).toEqual(expect.objectContaining({
+      done: 1,
+      total: 2,
+      subtasks: [
+        expect.objectContaining({ id: '1', status: 'done' }),
+        expect.objectContaining({ id: '2', status: 'pending' }),
+      ],
+    }))
+  })
+
+  it('taskProgress clones subtasks for list consumers without exposing mutable ledger state', async () => {
+    writeManifest(root, 'charter-a', 'run-cloned-ledger', {
+      charter: 'charter-a', kind: 'team', run_id: 'run-cloned-ledger', task: 'clone', workDir: '/tmp', started: new Date().toISOString(), team_state: 'running', members: [],
+    })
+    writeLedger(makeRunDir('charter-a', 'run-cloned-ledger'), {
+      schema_version: 1, task: 'clone', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'pending' }],
+    })
+    const { listRunsPage, getRunTaskLedger } = await data()
+    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
+    const item = result.items.find((run) => run.run_id === 'run-cloned-ledger')
+    const subtasks = (item?.taskProgress as { subtasks?: unknown[] })?.subtasks
+    expect(subtasks).toEqual([expect.objectContaining({ id: 'one', status: 'pending' })])
+    expect(subtasks).not.toBe((getRunTaskLedger('charter-a', 'run-cloned-ledger') as { subtasks: unknown[] }).subtasks)
   })
 
   it('taskProgress is omitted from listRunsPage items when no task-ledger.json file exists', async () => {
@@ -369,7 +391,7 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-retry')
     // failed+done retry = 1 logical chain, done = 1
-    expect(item?.taskProgress).toEqual({ done: 1, total: 1 })
+    expect(item?.taskProgress).toEqual(expect.objectContaining({ done: 1, total: 1, subtasks: expect.any(Array) }))
   })
 
   it('taskProgress.total equals number of logical chains (not raw subtask count)', async () => {
@@ -399,7 +421,7 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-chains')
     // 4 raw subtasks, but only 2 logical chains
-    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
+    expect(item?.taskProgress).toEqual(expect.objectContaining({ done: 1, total: 2, subtasks: expect.any(Array) }))
   })
 
   it('taskProgress is omitted when task-ledger.json has unknown schema_version', async () => {
@@ -1103,5 +1125,41 @@ describe('run duration decomposition in summaries and details', () => {
     expect(item.durationBreakdown.processingMs).toBe(60_000)
     expect(ledgerReads).toHaveLength(1)
     expect(jsonlReads).toHaveLength(0)
+  })
+})
+
+// Branch coverage for strict ledger timing metadata and safe fallbacks.
+describe('task ledger timing metadata normalization', () => {
+  function writeRawLedger(charter: string, runId: string, value: unknown): void {
+    const session = path.join(root, charter, runId, 'session')
+    fs.mkdirSync(session, { recursive: true })
+    fs.writeFileSync(path.join(session, 'task-ledger.json'), JSON.stringify(value))
+  }
+
+  it('retains valid V1 timing metadata and provenance fields', async () => {
+    writeManifest(root, 'metadata', 'valid', { charter: 'metadata', kind: 'team', run_id: 'valid', task: 'valid', started: '2026-01-01T00:00:00Z', team_state: 'running', members: [] })
+    writeRawLedger('metadata', 'valid', { schema_version: 1, task: 'valid', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'done', wallDurationMs: 100, activeDurationMs: 50, durationSource: 'member-usage' }] })
+    const { getRunTaskLedger } = await data()
+    expect(getRunTaskLedger('metadata', 'valid')?.subtasks[0]).toMatchObject({ wallDurationMs: 100, activeDurationMs: 50, durationSource: 'member-usage' })
+  })
+
+  it('rejects invalid V1 timing metadata safely through the legacy normalizer', async () => {
+    writeRawLedger('metadata', 'invalid', { schema_version: 1, task: 'invalid', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'done', wallDurationMs: 'bad', activeDurationMs: -1, durationSource: 'unknown-source' }] })
+    const { getRunTaskLedger } = await data()
+    const ledger = getRunTaskLedger('metadata', 'invalid')
+    expect(ledger?.subtasks[0]).toMatchObject({ id: 'one', status: 'done' })
+    expect(ledger?.subtasks[0].wallDurationMs).toBeUndefined()
+    expect(ledger?.subtasks[0].activeDurationMs).toBe(-1)
+    expect(ledger?.subtasks[0].durationSource).toBeUndefined()
+  })
+
+  it('normalizes bare-array ledgers and refuses primitive or unknown-schema payloads', async () => {
+    writeRawLedger('metadata', 'array', [{ id: 'one', name: 'plan', agent: 'planner', status: 'done' }])
+    writeRawLedger('metadata', 'primitive', 42)
+    writeRawLedger('metadata', 'future', { schema_version: 99, task: 'future', subtasks: [] })
+    const { getRunTaskLedger } = await data()
+    expect(getRunTaskLedger('metadata', 'array')).toMatchObject({ task: '', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner' }] })
+    expect(getRunTaskLedger('metadata', 'primitive')).toBeNull()
+    expect(getRunTaskLedger('metadata', 'future')).toBeNull()
   })
 })

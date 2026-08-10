@@ -232,4 +232,26 @@ describe('ComsTimeline', () => {
     )
     expect(container.querySelector('[data-kind="retry-link"]')).toBeNull()
   })
+
+  it('uses amber and red fills for slow and very slow activity blocks', () => {
+    const send = makeEvent(0, { event: 'send', from: 'coordinator', to: 'worker-a', msg_id: 'slow' })
+    const receive = makeEvent(100, { event: 'receive', from: 'worker-a', msg_id: 'slow' })
+    const reply = makeEvent(1_000, { event: 'reply', from: 'worker-a', msg_id: 'slow' })
+    render(<ComsTimeline events={[send, receive, reply]} onEventClick={vi.fn()} stepStats={{ plan: { samples: [], medianMs: 100, p75Ms: 200, slowThresholdMs: 500 } }} tasks={[{ id: 'task', msg_id: 'slow', step: 'plan', assignee: 'worker-a', status: 'done' }]} />)
+    expect(document.querySelector('[data-kind="block"]')).toHaveAttribute('fill', 'oklch(0.65 0.22 27)')
+  })
+
+  it('renders a safe empty timeline when only coordinator events exist', () => {
+    render(<ComsTimeline events={[makeEvent(0), makeEvent(100, { event: 'broadcast', from: 'coordinator' })]} onEventClick={vi.fn()} />)
+    expect(document.querySelectorAll('[data-kind="message-line"]')).toHaveLength(0)
+    expect(document.querySelector('svg')).toBeInTheDocument()
+  })
+
+  it('uses amber fill for activity slower than p75 but below the slow threshold', () => {
+    const send = makeEvent(0, { event: 'send', from: 'coordinator', to: 'worker-a', msg_id: 'amber' })
+    const receive = makeEvent(100, { event: 'receive', from: 'worker-a', msg_id: 'amber' })
+    const reply = makeEvent(400, { event: 'reply', from: 'worker-a', msg_id: 'amber' })
+    render(<ComsTimeline events={[send, receive, reply]} onEventClick={vi.fn()} stepStats={{ plan: { samples: [], medianMs: 100, p75Ms: 150, slowThresholdMs: 500 } }} tasks={[{ id: 'task', msg_id: 'amber', step: 'plan', assignee: 'worker-a', status: 'done' }]} />)
+    expect(document.querySelector('[data-kind="block"]')).toHaveAttribute('fill', 'oklch(0.80 0.17 80)')
+  })
 })

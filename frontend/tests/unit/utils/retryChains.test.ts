@@ -5,7 +5,7 @@
  * RED phase — the module does not exist yet; tests fail with "module not found".
  */
 import { describe, it, expect } from 'vitest'
-import { buildRetryChains, logicalStatus, computeTaskProgress } from '@/lib/utils/retryChains'
+import { buildRetryChains, buildLogicalTasks, logicalStatus, computeTaskProgress } from '@/lib/utils/retryChains'
 import type { TaskSubtask } from '@/lib/types/task'
 
 // ─── helper ─────────────────────────────────────────────────────────────────
@@ -41,16 +41,26 @@ describe('buildRetryChains', () => {
     expect(chains.every((chain) => chain.length === 1)).toBe(true)
   })
 
-  it('with cyclic retry_of terminates and each cyclic id becomes its own root', () => {
+  it('with a two-node retry cycle terminates and forms one canonical component', () => {
     const subtasks = [
       makeSubtask({ id: 'A', status: 'pending', retry_of: 'B' }),
       makeSubtask({ id: 'B', step: 'impl', status: 'pending', retry_of: 'A' }),
     ]
-    // Must not infinite-loop; cycles each become their own chain
     expect(() => buildRetryChains(subtasks)).not.toThrow()
     const chains = buildRetryChains(subtasks)
-    // Each of A and B forms its own chain because their retry_of points to a cycle
-    expect(chains).toHaveLength(2)
+    expect(chains).toHaveLength(1)
+    expect(chains[0].map((subtask) => subtask.id)).toEqual(['A', 'B'])
+  })
+
+  it('with a longer retry cycle keeps every member in one component', () => {
+    const subtasks = [
+      makeSubtask({ id: 'A', status: 'failed', retry_of: 'C' }),
+      makeSubtask({ id: 'B', status: 'done', retry_of: 'A' }),
+      makeSubtask({ id: 'C', status: 'failed', retry_of: 'B' }),
+    ]
+    const chains = buildRetryChains(subtasks)
+    expect(chains).toHaveLength(1)
+    expect(chains[0].map((subtask) => subtask.id)).toEqual(['A', 'B', 'C'])
   })
 
   it('with orphan retry_of (absent parent) makes orphan its own root', () => {
@@ -231,5 +241,35 @@ describe('computeTaskProgress', () => {
     const result = computeTaskProgress(subtasks)
     // 'alpha' is the first chain in insertion order
     expect(result.runningStep?.step).toBe('alpha')
+  })
+
+  it('does not double-count a successful retry cycle as multiple logical tasks', () => {
+    const subtasks = [
+      makeSubtask({ id: 'A', status: 'failed', retry_of: 'C' }),
+      makeSubtask({ id: 'B', status: 'done', retry_of: 'A' }),
+      makeSubtask({ id: 'C', status: 'failed', retry_of: 'B' }),
+    ]
+    expect(computeTaskProgress(subtasks)).toMatchObject({ done: 1, total: 1 })
+  })
+
+  it('handles empty and duplicate-id inputs deterministically', () => {
+    expect(buildLogicalTasks([])).toEqual([])
+    const tasks = [
+      makeSubtask({ id: 'same', status: 'pending' }),
+      makeSubtask({ id: 'same', status: 'done', started_at: 'invalid', completed_at: 'also-invalid' }),
+    ]
+    const logical = buildLogicalTasks(tasks)
+    expect(logical).toHaveLength(2)
+    expect(logical.map((task) => task.status)).toEqual(['pending', 'done'])
+  })
+
+  it('uses completed timestamps and stable IDs when attempt timestamps tie or are malformed', () => {
+    const tasks = [
+      makeSubtask({ id: 'z', status: 'pending', retry_of: 'a', started_at: 'invalid', completed_at: '2026-01-01T00:00:01Z' }),
+      makeSubtask({ id: 'a', status: 'running', retry_of: 'z', started_at: 'invalid', completed_at: '2026-01-01T00:00:01Z' }),
+    ]
+    const logical = buildLogicalTasks(tasks)
+    expect(logical[0].representative.id).toBe('a')
+    expect(logical[0].status).toBe('running')
   })
 })

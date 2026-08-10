@@ -555,3 +555,69 @@ describe('getCharterStepStats — assigneeStats', () => {
     expect(assigneeStats['planner'].medianMs).toBe(10_000)
   })
 })
+
+// ─── Canonical retry samples and duration provenance ─────────────────────────
+
+describe('getCharterStepStats — canonical samples and active provenance', () => {
+  const BASE = new Date('2026-01-01T00:00:00.000Z').getTime()
+
+  it('counts only the completed representative of a failed retry chain', async () => {
+    writeLedger(root, 'retry-charter', 'run-1', {
+      task: 'retry',
+      subtasks: [
+        { id: 'failed', step: 'plan', assignee: 'planner', status: 'failed', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 5_000).toISOString() },
+        { id: 'retry', step: 'plan', assignee: 'planner', status: 'done', retry_of: 'failed', started_at: new Date(BASE + 5_000).toISOString(), completed_at: new Date(BASE + 25_000).toISOString() },
+      ],
+    })
+    const { getCharterStepStats } = await data()
+    const samples = getCharterStepStats('retry-charter').stepStats.plan.samples
+    expect(samples).toHaveLength(1)
+    expect(samples[0].durationMs).toBe(20_000)
+  })
+
+  it('preserves explicit wall and active durations and identifies active provenance', async () => {
+    writeLedger(root, 'provenance', 'run-1', {
+      task: 'active sample',
+      subtasks: [{ id: 's1', step: 'plan', assignee: 'planner', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 100_000).toISOString(), wallDurationMs: 100_000, activeDurationMs: 40_000, durationSource: 'task-ledger' }],
+    })
+    const { getCharterStepStats } = await data()
+    const sample = getCharterStepStats('provenance').stepStats.plan.samples[0]
+    expect(sample).toMatchObject({ durationMs: 40_000, wallDurationMs: 100_000, activeDurationMs: 40_000, durationSource: 'task-ledger' })
+  })
+
+  it('accepts zero active processing as a valid baseline sample', async () => {
+    writeLedger(root, 'zero-active', 'run-1', {
+      task: 'idle sample',
+      subtasks: [{ id: 's1', step: 'plan', assignee: 'planner', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 100_000).toISOString(), wallDurationMs: 100_000, activeDurationMs: 0, durationSource: 'task-ledger' }],
+    })
+    const { getCharterStepStats } = await data()
+    const sample = getCharterStepStats('zero-active').stepStats.plan.samples[0]
+    expect(sample.durationMs).toBe(0)
+    expect(sample.activeDurationMs).toBe(0)
+  })
+
+  it('falls back to wall duration when active provenance is malformed', async () => {
+    writeLedger(root, 'bad-active', 'run-1', {
+      task: 'malformed active sample',
+      subtasks: [{ id: 's1', step: 'plan', assignee: 'planner', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 100_000).toISOString(), wallDurationMs: 100_000, activeDurationMs: -1, durationSource: 'task-ledger' }],
+    })
+    const { getCharterStepStats } = await data()
+    const sample = getCharterStepStats('bad-active').stepStats.plan.samples[0]
+    expect(sample.durationMs).toBe(100_000)
+    expect(sample.wallDurationMs).toBe(100_000)
+    expect(sample.durationSource).toBe('wall-clock')
+  })
+
+  it('does not allow malformed active data to poison step or assignee aggregates', async () => {
+    writeLedger(root, 'mixed-active', 'good', {
+      task: 'good', subtasks: [{ id: 'good', step: 'plan', assignee: 'planner', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 10_000).toISOString(), wallDurationMs: 10_000, activeDurationMs: 5_000, durationSource: 'task-ledger' }],
+    })
+    writeLedger(root, 'mixed-active', 'bad', {
+      task: 'bad', subtasks: [{ id: 'bad', step: 'plan', assignee: 'planner', status: 'done', started_at: new Date(BASE).toISOString(), completed_at: new Date(BASE + 20_000).toISOString(), wallDurationMs: 20_000, activeDurationMs: Number.NaN, durationSource: 'task-ledger' }],
+    })
+    const { getCharterStepStats } = await data()
+    const stats = getCharterStepStats('mixed-active')
+    expect(stats.stepStats.plan.samples.every((sample) => Number.isFinite(sample.durationMs))).toBe(true)
+    expect(stats.assigneeStats.planner.samples.every((sample) => Number.isFinite(sample.durationMs))).toBe(true)
+  })
+})

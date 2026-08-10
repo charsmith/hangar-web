@@ -114,4 +114,29 @@ describe('DeleteCharterDialog safety and accessibility', () => {
       commitMessage: 'remove demo charter',
     })
   })
+
+  it('shows preview load errors and allows an exclusive agent to be deselected', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ error: 'preview unavailable' }), { status: 503 }))
+    await openDialog()
+    expect(await screen.findByRole('alert')).toHaveTextContent('preview unavailable')
+
+    vi.mocked(fetch).mockReset().mockResolvedValueOnce(new Response(JSON.stringify(preview), { status: 200 }))
+    render(<DeleteCharterDialog charterName="demo" />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete/i }).at(-1)!)
+    const checkbox = await screen.findByRole('checkbox', { name: /exclusive/i })
+    expect(checkbox).toBeChecked()
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /confirm delete/i })).toBeEnabled()
+  })
+
+  it('redirects and refreshes after successful cleanup', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(preview), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deletedRuns: true }), { status: 200 }))
+    await openDialog()
+    fireEvent.click(await screen.findByRole('button', { name: /confirm delete/i }))
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/charters'))
+    expect(router.refresh).toHaveBeenCalled()
+  })
 })

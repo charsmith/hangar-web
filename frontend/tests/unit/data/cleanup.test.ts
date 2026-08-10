@@ -340,4 +340,51 @@ describe('safe source-qualified cleanup planning and execution', () => {
     expect(fs.existsSync(path.join(hangar, 'charters/duplicate.yaml'))).toBe(false)
     expect(fs.existsSync(path.join(runs, 'duplicate'))).toBe(false)
   })
+
+  it.each([
+    null,
+    { deleteAgents: 'not-array', commitMessage: 'safe' },
+    { deleteAgents: [], commitMessage: '' },
+    { deleteAgents: [], commitMessage: ' '.repeat(3) },
+    { deleteAgents: [], commitMessage: 'x'.repeat(501) },
+  ])('rejects malformed cleanup options %j before mutation', async (options) => {
+    const { executeCleanup } = await cleanup()
+    expect(() => executeCleanup('duplicate', options as never)).toThrow()
+    expect(fs.existsSync(path.join(hangar, 'charters/duplicate.yaml'))).toBe(true)
+  })
+
+  it('reports unavailable configured repositories and missing targets without mutating runs', async () => {
+    delete process.env.PI_AGENTS_REPO_DIR
+    const { executeCleanup, getCharterDeletableInfo } = await cleanup()
+    expect(() => getCharterDeletableInfo('current-chain')).not.toThrow()
+    expect(() => executeCleanup('current-chain', { deleteAgents: [], commitMessage: 'safe' })).not.toThrow()
+    process.env.HANGAR_DIR = path.join(root, 'missing-hangar')
+    expect(() => executeCleanup('duplicate', { deleteAgents: [], commitMessage: 'safe' })).toThrow()
+    expect(fs.existsSync(path.join(runs, 'duplicate'))).toBe(true)
+  })
+
+  it('rejects missing charters, non-string agents, and stale selections', async () => {
+    const { executeCleanup, getCharterDeletableInfo } = await cleanup()
+    expect(() => getCharterDeletableInfo('missing')).toThrow()
+    expect(() => executeCleanup('duplicate', { deleteAgents: [1] as never, commitMessage: 'safe' })).toThrow()
+    expect(() => executeCleanup('duplicate', { deleteAgents: ['exclusive', 'exclusive'], commitMessage: 'safe' })).toThrow()
+  })
+
+  it('rejects unsafe and missing agent targets during preview', async () => {
+    fs.writeFileSync(path.join(hangar, 'charters/unsafe-agent.yaml'), 'kind: team\nmembers:\n  - agent: missing-agent\n')
+    const { getCharterDeletableInfo } = await cleanup()
+    const preview = getCharterDeletableInfo('unsafe-agent') as Record<string, unknown>
+    expect(preview.exclusiveAgents).toEqual([])
+  })
+
+  it('rejects a run artifact that is a file or symlink instead of a directory', async () => {
+    const fileRuns = path.join(root, 'file-runs')
+    fs.mkdirSync(fileRuns)
+    process.env.AGENT_TEAMS_DIR = fileRuns
+    fs.writeFileSync(path.join(fileRuns, 'duplicate'), 'not-a-directory')
+    const { executeCleanup } = await cleanup()
+    const fileResult = executeCleanup('duplicate', { deleteAgents: [], commitMessage: 'safe' }) as Record<string, unknown>
+    expect(fileResult.success).toBe(false)
+
+  })
 })

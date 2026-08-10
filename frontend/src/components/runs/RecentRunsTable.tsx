@@ -89,7 +89,12 @@ export function RecentRunsTable() {
                         done={run.taskProgress.done}
                         total={run.taskProgress.total}
                         charter={run.charter}
-                        isRunning={run.status === 'running'}
+                        isRunning={run.status === 'starting' || run.status === 'running'}
+                        status={run.status}
+                        runStarted={run.started}
+                        tasks={run.taskProgress.subtasks}
+                        runningStep={run.taskProgress.runningStep}
+                        durationBreakdown={run.durationBreakdown}
                       />
                     )}
                   </td>

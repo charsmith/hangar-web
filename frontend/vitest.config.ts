@@ -19,17 +19,22 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov'],
-      thresholds: { branches: 75, lines: 90, functions: 90, statements: 90 },
+      thresholds: { branches: 90, lines: 90, functions: 90, statements: 90 },
       // Keep the enforced gate focused on behavior-heavy modules while explicitly
       // measuring every runtime implementation module introduced by this task.
       include: [
         'src/lib/data/{runs,charters,cleanup}.ts',
         'src/lib/utils/timeScale.ts',
         'src/lib/utils/etaCalc.ts',
+        'src/lib/utils/retryChains.ts',
+        'src/lib/utils/interpolatedProgress.ts',
         'src/components/runs/ChainSteps.tsx',
         'src/components/runs/ComsTimeline.tsx',
         'src/components/runs/MessageModal.tsx',
         'src/components/runs/TaskProgress.tsx',
+        'src/components/runs/RunProgressBar.tsx',
+        'src/components/runs/RunsPageContent.tsx',
+        'src/components/runs/RecentRunsTable.tsx',
         'src/components/charters/DeleteCharterDialog.tsx',
         'src/components/ui/OutcomeBadge.tsx',
         'src/lib/data/sessions.ts',
@@ -44,6 +49,7 @@ export default defineConfig({
         'src/components/runtime/CharterBuilderLaunch.tsx',
         'src/components/runtime/CharterBuilderLaunchGate.tsx',
         'src/app/api/v0/runtime/charter-builder/**/route.ts',
+        'src/app/api/v0/runs/[charter]/[run_id]/route.ts',
       ],
     },
   },
