@@ -372,4 +372,19 @@ describe.sequential('shared run collection performance contract', () => {
     expect(diagnostics.traversals).toBe(1)
     expect(diagnostics.summaryMaterializations).toBe(1)
   })
+
+  it('keeps active duration snapshots stable within the TTL and refreshes the live estimate after expiry', async () => {
+    addRun('duration-cache', 'active', {
+      started: new Date(Date.now() - 5_000).toISOString(), completed: null, outcome: null, team_state: 'running',
+    })
+    const run = await data()
+    const first = run.listRunsPage({ page_size: 20 }).items[0] as any
+    vi.advanceTimersByTime(run.RUN_SNAPSHOT_TTL_MS - 1)
+    const withinTtl = run.listRunsPage({ page_size: 20 }).items[0] as any
+    expect(withinTtl.durationMs).toBe(first.durationMs)
+    vi.advanceTimersByTime(1)
+    const afterTtl = run.listRunsPage({ page_size: 20 }).items[0] as any
+    expect(afterTtl.durationMs).toBeGreaterThan(first.durationMs)
+    expect(afterTtl.durationMs).toBe(afterTtl.durationBreakdown.wallClockMs)
+  })
 })

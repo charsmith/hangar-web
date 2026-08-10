@@ -33,6 +33,27 @@ describe('GET /api/v0/runs canonical pagination and validation', () => {
     expect(body).toEqual({ items: [], total: 0, page: 1, page_size: 50 })
   })
 
+  it('serializes complete duration breakdown fields for completed and active list items', async () => {
+    const breakdown = {
+      wallClockMs: 600_000, processingMs: 120_000, idleMs: 480_000,
+      wallClockQuality: 'exact', processingQuality: 'heuristic', idleQuality: 'heuristic',
+      wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger',
+    }
+    listRunsPage.mockReturnValueOnce({
+      items: [
+        { run_id: 'complete', durationMs: 600_000, durationBreakdown: breakdown },
+        { run_id: 'active', durationMs: 42_000, durationBreakdown: { ...breakdown, wallClockQuality: 'heuristic' } },
+        { run_id: 'legacy', durationMs: 1_000 },
+      ], total: 3, page: 1, page_size: 50,
+    })
+    const { body } = await invoke()
+    expect(body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ run_id: 'complete', durationBreakdown: breakdown }),
+      expect.objectContaining({ run_id: 'active', durationMs: 42_000 }),
+      expect.objectContaining({ run_id: 'legacy', durationMs: 1_000 }),
+    ]))
+  })
+
   it('retains true totals for partial and overflow pages', async () => {
     listRunsPage.mockReturnValueOnce({
       items: [{ run_id: 'last' }],

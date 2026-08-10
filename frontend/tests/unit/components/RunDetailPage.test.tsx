@@ -663,6 +663,41 @@ describe('redesigned tab structure', () => {
       expect(screen.getByText('5m')).toBeInTheDocument()
     })
 
+    it('renders all duration decomposition labels and quality explanations in Overview', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'completed', completed: '2026-07-11T00:05:00Z', durationMs: 300_000, durationBreakdown: {
+          wallClockMs: 300_000, processingMs: 120_000, idleMs: 180_000,
+          wallClockQuality: 'exact', processingQuality: 'heuristic', idleQuality: 'heuristic',
+          wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger',
+        },
+        members: [{ agent: 'writer', cname: 'writer', role: 'specialist', model: 'model', usage: { turns: 1, input: 1, output: 1, cost: 0, elapsedMs: 120_000 } }],
+      },
+      isLoading: false,
+      })
+      await renderPage()
+      expect(screen.getByText(/Total wall-clock: 5m/i)).toBeInTheDocument()
+      expect(screen.getByText(/Active processing: 2m \(estimated\)/i)).toBeInTheDocument()
+      expect(screen.getByText(/Idle: 3m \(estimated\)/i)).toBeInTheDocument()
+      expect(screen.getAllByText(/estimated/i)).toHaveLength(2)
+      await userEvent.click(screen.getByRole('tab', { name: 'Members' }))
+      expect(screen.getByText(/Member\/model elapsed/i)).toBeInTheDocument()
+    })
+
+    it('renders unavailable decomposition metrics and preserves ETA on a live detail snapshot', async () => {
+      hooks.useRunDetail.mockReturnValue({
+        data: { ...run, kind: 'team', status: 'running', completed: null, durationMs: 10_000, durationBreakdown: {
+          wallClockMs: 10_000, processingMs: null, idleMs: null,
+          wallClockQuality: 'heuristic', processingQuality: 'unavailable', idleQuality: 'unavailable',
+          wallClockSource: 'manifest', processingSource: 'none', idleSource: 'none',
+        } },
+        isLoading: false,
+      })
+      hooks.useRunTasks.mockReturnValue({ data: { task: 'task', subtasks: [] }, isLoading: false })
+      await renderPage()
+      expect(screen.getAllByText(/unavailable/i).length).toBeGreaterThanOrEqual(2)
+      expect(document.body.textContent).not.toMatch(/NaN|Infinity|Invalid Date/)
+    })
+
     it('shows valid completion independently when start is invalid', async () => {
       hooks.useRunDetail.mockReturnValue({
         data: { ...run, status: 'completed', started: 'invalid', completed: '2026-07-11T00:05:00Z', durationMs: undefined },

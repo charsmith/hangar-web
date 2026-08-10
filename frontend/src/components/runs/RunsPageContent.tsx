@@ -10,7 +10,7 @@ import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
-import { truncate, shortRunId } from '@/lib/utils'
+import { truncate, shortRunId, durationDescriptionId } from '@/lib/utils'
 import { RunProgressBar } from '@/components/runs/RunProgressBar'
 import { estimateRemainingMs } from '@/lib/utils/etaCalc'
 import type { DisplayStatus } from '@/lib/types/run'
@@ -271,7 +271,12 @@ export default function RunsPageContent() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <DurationDisplay durationMs={run.durationMs} />
+                        <DurationDisplay
+                          durationMs={run.durationMs}
+                          breakdown={run.durationBreakdown}
+                          descriptionId={durationDescriptionId(run.charter, run.run_id)}
+                          estimateLabel={run.durationBreakdown?.wallClockQuality === 'heuristic' ? 'Snapshot estimate' : undefined}
+                        />
                       </td>
                       <td className="px-4 py-3 text-right text-[oklch(0.58_0.010_250)]">
                         {run.memberCount ?? '—'}

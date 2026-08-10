@@ -39,4 +39,19 @@ describe('project labels in existing surfaces and navigation', () => {
     expect(projects.className).toContain('bg-')
     expect(screen.getByRole('navigation')).toContainElement(projects)
   })
+
+  it('renders active list duration as a non-ticking snapshot estimate with unique row descriptions', async () => {
+    hooks.useRuns.mockReturnValue({
+      data: { items: [
+        { charter: 'c', run_id: 'r1', task: 'first active', started: '2026-08-01T00:00:00Z', lastActivityAt: '2026-08-01T00:00:00Z', completed: null, outcome: null, status: 'running', result: 'unknown', cost: null, durationMs: 60_000, durationBreakdown: { wallClockMs: 60_000, processingMs: 30_000, idleMs: 30_000, wallClockQuality: 'heuristic', processingQuality: 'heuristic', idleQuality: 'heuristic', wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger' } },
+        { charter: 'c', run_id: 'r2', task: 'second active', started: '2026-08-01T00:00:00Z', lastActivityAt: '2026-08-01T00:00:00Z', completed: null, outcome: null, status: 'running', result: 'unknown', cost: null, durationMs: 90_000, durationBreakdown: { wallClockMs: 90_000, processingMs: 45_000, idleMs: 45_000, wallClockQuality: 'heuristic', processingQuality: 'heuristic', idleQuality: 'heuristic', wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger' } },
+      ], total: 2 }, isLoading: false, error: undefined,
+    })
+    const { RecentRunsTable } = await import('@/components/runs/RecentRunsTable')
+    render(<RecentRunsTable />)
+    expect(screen.getAllByText(/Snapshot estimate/i)).toHaveLength(2)
+    expect(screen.queryByText(/Live estimate/i)).not.toBeInTheDocument()
+    const descriptions = screen.getAllByLabelText('Run duration breakdown')
+    expect(new Set(descriptions.map((item) => item.id)).size).toBe(2)
+  })
 })
