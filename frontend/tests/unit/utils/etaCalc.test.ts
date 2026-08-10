@@ -461,3 +461,205 @@ describe('computeETA — runMedianMs fallback regression guard', () => {
     expect(result.remainingMs).toBeGreaterThan(0)
   })
 })
+
+// ─── Variable composition, active timing, and concurrency ────────────────────
+
+function deterministicETA(value: Record<string, unknown>): ETAInput {
+  return value as unknown as ETAInput
+}
+
+function validBreakdown(overrides: Record<string, unknown> = {}) {
+  return {
+    wallClockMs: 120_000,
+    processingMs: 60_000,
+    idleMs: 60_000,
+    wallClockQuality: 'exact',
+    processingQuality: 'exact',
+    idleQuality: 'exact',
+    wallClockSource: 'manifest',
+    processingSource: 'task-ledger',
+    idleSource: 'task-ledger',
+    ...overrides,
+  }
+}
+
+describe('computeETA — variable composition and active timing', () => {
+  const nowMs = Date.parse('2026-01-01T00:10:00Z')
+  const runStarted = '2026-01-01T00:00:00Z'
+
+  it('uses pace 1 and reports data for known pending work before any task completes', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'pending', step: 'plan' })],
+      stepStats: { plan: makeStat(100_000) }, runStarted, nowMs,
+    }))
+    expect(result).toMatchObject({ hasData: true, paceMultiplier: 1, remainingMs: 100_000 })
+  })
+
+  it('uses the current composition rather than a whole-run median when known baselines exist', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ id: 'plan', status: 'pending', step: 'plan' }), makeSubtask({ id: 'review', status: 'pending', step: 'review' })],
+      stepStats: { plan: makeStat(100_000), review: makeStat(200_000) }, runMedianMs: 999_000, runStarted, nowMs,
+    }))
+    expect(result.medianTotalMs).toBe(300_000)
+    expect(result.remainingMs).toBe(300_000)
+  })
+
+  it('prefers a normalized step baseline over a conflicting assignee fallback', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'pending', step: 'plan', assignee: 'planner' })],
+      stepStats: { plan: makeStat(100_000) }, assigneeStats: { planner: { samples: [], medianMs: 900_000 } }, runStarted, nowMs,
+    }))
+    expect(result.remainingMs).toBe(100_000)
+  })
+
+  it('uses a run median only when every current task baseline is unknown', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'pending', step: 'mystery' })], stepStats: {}, runMedianMs: 300_000, runStarted, nowMs,
+    }))
+    expect(result.hasData).toBe(true)
+    expect(result.medianTotalMs).toBe(300_000)
+    expect(result.remainingMs).toBe(300_000)
+  })
+
+  it('does not mix a run median into a partially-known composition', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ id: 'known', status: 'pending', step: 'plan' }), makeSubtask({ id: 'unknown', status: 'pending', step: 'mystery' })],
+      stepStats: { plan: makeStat(100_000) }, runMedianMs: 300_000, runStarted, nowMs,
+    }))
+    expect(result.medianTotalMs).toBe(100_000)
+    expect(result.remainingMs).toBe(100_000)
+    expect(result.unknownTaskCount).toBe(1)
+  })
+
+  it('subtracts active rather than wall elapsed time from a running residual', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'running', step: 'plan', started_at: '2026-01-01T00:08:00Z' })],
+      stepStats: { plan: makeStat(100_000) }, durationBreakdown: validBreakdown(), runStarted, nowMs,
+    }))
+    expect(result.remainingMs).toBe(40_000)
+    expect(result.activeRemainingMs).toBe(40_000)
+  })
+
+  it('falls back to wall elapsed when active decomposition is absent', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'running', step: 'plan', started_at: '2026-01-01T00:09:10Z' })],
+      stepStats: { plan: makeStat(100_000) }, runStarted, nowMs,
+    }))
+    expect(result.remainingMs).toBe(50_000)
+  })
+
+  it('accepts zero processing as valid active evidence without claiming zero future work', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'running', step: 'plan', started_at: '2026-01-01T00:08:00Z' })],
+      stepStats: { plan: makeStat(100_000) }, durationBreakdown: validBreakdown({ processingMs: 0 }), runStarted, nowMs,
+    }))
+    expect(result.remainingMs).toBe(100_000)
+  })
+
+  it.each([validBreakdown({ wallClockMs: -1, processingMs: 0 }), validBreakdown({ wallClockMs: 100, processingMs: 200 }), validBreakdown({ wallClockMs: Number.NaN, processingMs: 1 })])(
+    'ignores malformed active decomposition and still returns finite nonnegative output', (durationBreakdown) => {
+      const result = computeETA(deterministicETA({
+        subtasks: [makeSubtask({ status: 'running', step: 'plan', started_at: '2026-01-01T00:09:10Z' })],
+        stepStats: { plan: makeStat(100_000) }, durationBreakdown, runStarted, nowMs,
+      }))
+      expect(Number.isFinite(result.remainingMs)).toBe(true)
+      expect(result.remainingMs).toBeGreaterThanOrEqual(0)
+      expect(Number.isFinite(result.activeRemainingMs)).toBe(true)
+    }
+  )
+
+  it('returns zero for an all-terminal composition before consulting fallbacks', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'done', step: 'plan' }), makeSubtask({ id: 'failed', status: 'failed' })], stepStats: {}, runMedianMs: 999_000, runStarted: 'not-a-date', nowMs,
+    }))
+    expect(result.remainingMs).toBe(0)
+    expect(result.hasData).toBe(true)
+  })
+
+  it('disables ETA data when the run start is missing or invalid', () => {
+    const result = computeETA(deterministicETA({ subtasks: [makeSubtask({ status: 'pending', step: 'plan' })], stepStats: { plan: makeStat(100_000) }, nowMs }))
+    expect(result.hasData).toBe(false)
+    expect(result.remainingMs).toBe(0)
+  })
+
+  it('uses the successful retry representative once when calculating pace', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [
+        makeSubtask({ id: 'failed', status: 'failed', step: 'plan', started_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:05:00Z' }),
+        makeSubtask({ id: 'retry', status: 'done', retry_of: 'failed', step: 'plan', started_at: '2026-01-01T00:05:00Z', completed_at: '2026-01-01T00:06:00Z' }),
+        makeSubtask({ id: 'pending', status: 'pending', step: 'review' }),
+      ], stepStats: { plan: makeStat(60_000), review: makeStat(100_000) }, runStarted, nowMs,
+    }))
+    expect(result.paceMultiplier).toBe(1)
+    expect(result.remainingMs).toBe(100_000)
+  })
+})
+
+describe('computeETA — half-open concurrency and safety', () => {
+  const runStarted = '2026-01-01T00:00:00Z'
+  const nowMs = Date.parse('2026-01-01T00:10:00Z')
+  const base = { plan: makeStat(100_000), review: makeStat(100_000), implement: makeStat(100_000) }
+  const completed = (id: string, step: string, started_at: string, completed_at: string): TaskSubtask => makeSubtask({ id, step, status: 'done', started_at, completed_at })
+
+  it.each([
+    ['no intervals', [makeSubtask({ id: 'pending', step: 'implement', status: 'pending' })], 100_000],
+    ['one interval', [completed('one', 'plan', '2026-01-01T00:01:00Z', '2026-01-01T00:02:00Z'), makeSubtask({ id: 'pending', step: 'implement', status: 'pending' })], 100_000],
+    ['touching intervals', [completed('one', 'plan', '2026-01-01T00:01:00Z', '2026-01-01T00:02:00Z'), completed('two', 'review', '2026-01-01T00:02:00Z', '2026-01-01T00:03:00Z'), makeSubtask({ id: 'pending', step: 'implement', status: 'pending' })], 100_000],
+    ['overlapping intervals', [completed('one', 'plan', '2026-01-01T00:01:00Z', '2026-01-01T00:02:00Z'), completed('two', 'review', '2026-01-01T00:01:30Z', '2026-01-01T00:02:30Z'), makeSubtask({ id: 'pending', step: 'implement', status: 'pending' })], 50_000],
+  ] as const)('uses concurrency factor for %s', (_name, subtasks, expected) => {
+    const result = computeETA(deterministicETA({ subtasks, stepStats: base, runStarted, nowMs }))
+    expect(result.remainingMs).toBe(expected)
+  })
+
+  it('does not let unknown tasks create work or concurrency', () => {
+    const result = computeETA(deterministicETA({ subtasks: [makeSubtask({ id: 'unknown', step: 'mystery', status: 'pending' }), makeSubtask({ id: 'known', step: 'implement', status: 'pending' })], stepStats: { implement: makeStat(100_000) }, runStarted, nowMs }))
+    expect(result.remainingMs).toBe(100_000)
+    expect(result.unknownTaskCount).toBe(1)
+  })
+
+  it('never emits non-finite or negative values for malformed inputs', () => {
+    const result = computeETA(deterministicETA({ subtasks: [makeSubtask({ status: 'pending', step: 'plan' }), makeSubtask({ id: 'bad', status: 'running', step: 'review', started_at: 'invalid' })], stepStats: { plan: makeStat(Number.NaN), review: makeStat(-1) }, runStarted, nowMs: Number.NaN }))
+    for (const value of [result.medianTotalMs, result.paceMultiplier, result.remainingMs, result.activeRemainingMs]) {
+      expect(Number.isFinite(value)).toBe(true)
+      expect(value).toBeGreaterThanOrEqual(0)
+    }
+  })
+
+  it('treats a non-array subtask payload as empty without throwing', () => {
+    const result = computeETA(deterministicETA({ subtasks: null, stepStats: {}, runStarted }))
+    expect(result).toMatchObject({ hasData: false, remainingMs: 0, unknownTaskCount: 0 })
+  })
+
+  it('returns no data for an empty composition', () => {
+    expect(computeETA(deterministicETA({ subtasks: [], stepStats: {}, runStarted }))).toMatchObject({ hasData: false, remainingMs: 0 })
+  })
+
+  it('does not apply an active ratio marked as unavailable by its source', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'running', step: 'plan', started_at: '2026-01-01T00:09:10Z' })],
+      stepStats: { plan: makeStat(100_000) },
+      durationBreakdown: validBreakdown({ processingSource: 'none', wallClockMs: 120_000, processingMs: 1_000 }),
+      runStarted: '2026-01-01T00:00:00Z', nowMs: Date.parse('2026-01-01T00:10:00Z'),
+    }))
+    expect(result.remainingMs).toBe(50_000)
+  })
+
+  it('uses the full paced baseline when a running representative has no valid start', () => {
+    const result = computeETA(deterministicETA({
+      subtasks: [makeSubtask({ status: 'running', step: 'plan' })], stepStats: { plan: makeStat(100_000) },
+      runStarted: '2026-01-01T00:00:00Z', nowMs: Date.parse('2026-01-01T00:10:00Z'),
+    }))
+    expect(result.remainingMs).toBe(100_000)
+  })
+
+  it('uses the options composition branch of the legacy estimator', () => {
+    const result = estimateRemainingMs(0, 2, { plan: makeStat(100_000) }, {
+      subtasks: [makeSubtask({ status: 'pending', step: 'plan' })], runStarted: '2026-01-01T00:00:00Z', nowMs: Date.parse('2026-01-01T00:01:00Z'),
+    })
+    expect(result).toBe(100_000)
+  })
+
+  it('returns null from the legacy estimator when composition has no usable data', () => {
+    expect(estimateRemainingMs(0, 1, {}, { subtasks: [], runStarted: '2026-01-01T00:00:00Z' })).toBeNull()
+  })
+})

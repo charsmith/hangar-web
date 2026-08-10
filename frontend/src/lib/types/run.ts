@@ -4,6 +4,19 @@ export type ProducerOutcome =
 /** @deprecated use ProducerOutcome */
 export type RunOutcome = ProducerOutcome
 export type DisplayStatus = TeamState | 'partial' | 'rejected'
+export type DurationQuality = 'exact' | 'heuristic' | 'unavailable'
+export type DurationSource = 'manifest' | 'task-ledger' | 'member-usage' | 'none'
+export interface RunDurationBreakdown {
+  wallClockMs: number | null
+  processingMs: number | null
+  idleMs: number | null
+  wallClockQuality: DurationQuality
+  processingQuality: DurationQuality
+  idleQuality: DurationQuality
+  wallClockSource: DurationSource
+  processingSource: DurationSource
+  idleSource: DurationSource
+}
 export type RunResult = 'success' | 'rejected' | 'failure' | 'partial' | 'unknown'
 export type RunKind = 'team' | 'chain'
 export type MemberRole = 'coordinator' | 'specialist'
@@ -161,6 +174,8 @@ interface DerivedRunBase {
   /** Aggregate cost observed in the latest snapshot for an active team. */
   liveCost?: number
   durationMs?: number
+  /** Detailed wall-clock, processing, and idle estimates. Optional for legacy payloads. */
+  durationBreakdown?: RunDurationBreakdown
   targetDir?: string
 }
 export interface RunningStep {
@@ -174,6 +189,8 @@ export interface TaskProgress {
   done: number
   total: number
   runningStep?: RunningStep
+  /** Cloned task-ledger subtasks for list-only composition-aware progress. */
+  subtasks?: import('./task').TaskSubtask[]
 }
 
 export interface RunSummary extends DerivedRunBase {

@@ -37,6 +37,14 @@ function resume(tsOffsetMs: number): ComsEvent {
 // ─── buildTimeScale ──────────────────────────────────────────────────────────
 
 describe('buildTimeScale', () => {
+  it('uses a stable zero scale for empty or malformed event sets', () => {
+    const empty = buildTimeScale([], 0)
+    expect(empty.tMinMs).toBe(0)
+    expect(empty.tMaxMs).toBe(0)
+    expect(empty.availableWidthPx).toBe(0)
+    expect(timeToX(Number.NaN, empty)).toBe(0)
+  })
+
   it('tMinMs from earliest ts', () => {
     const events = [makeEvent({ tsOffsetMs: 5_000 }), makeEvent({ tsOffsetMs: 0 }), makeEvent({ tsOffsetMs: 10_000 })]
     const scale = buildTimeScale(events, 1_000)
