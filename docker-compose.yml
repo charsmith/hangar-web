@@ -14,6 +14,12 @@ services:
       - PI_AGENTS_REPO_DIR=/data/pi_agents
       - TZ=${TZ:-America/New_York}
       - PI_SESSIONS_DIR=/data/pi-sessions
+      - RUNNER_CONTROL_MODE=${RUNNER_CONTROL_MODE:-disabled}
+      - CHARTER_BUILDER_RUNNER_URL=${CHARTER_BUILDER_RUNNER_URL:-}
+      - RUNNER_CONTROL_TOKEN=${RUNNER_CONTROL_TOKEN:-}
+      - HANGAR_OPERATOR_SESSION_SECRET=${HANGAR_OPERATOR_SESSION_SECRET:-}
+      - HANGAR_PUBLIC_ORIGIN=${HANGAR_PUBLIC_ORIGIN:-}
+      - HANGAR_RUNTIME_TIMEOUT_MS=${HANGAR_RUNTIME_TIMEOUT_MS:-1000}
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules

@@ -5,6 +5,7 @@ import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
 import type { RunCommits, CommitDetailEnvelope } from './types/commits'
+import type { CharterBuilderRequest, RuntimeCapability } from './types/runtime'
 import { isValidTimestamp } from './utils/runTiming'
 import { isDashboardWindow } from './utils/dashboardWindow'
 
@@ -168,6 +169,40 @@ export function useRunTasks(charter: string, runId: string, active = false, conf
 export function useCharterStepStats(charter: string, config?: SWRConfiguration<CharterStats>) { return useSWR<CharterStats>(charter ? `${BASE}/charters/${encodeURIComponent(charter)}/step-stats` : null, fetcher, config) }
 export function useRunAgents(charter: string, runId: string, active = false, config?: SWRConfiguration<{ agents: AgentSession[] }>) { return useSWR<{ agents: AgentSession[] }>(charter && runId ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents` : null, fetcher, activeConfig(active, config)) }
 export function useRunAgent(charter: string, runId: string, cname: string | null, active = false, config?: SWRConfiguration<AgentSession>) { return useSWR<AgentSession>(charter && runId && cname ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/agents/${encodeURIComponent(cname)}` : null, fetcher, activeConfig(active, config)) }
+const RUNTIME_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/
+
+function runtimeCsrf(): string {
+  const value = document.cookie.split('; ').find((item) => item.startsWith('hangar_runtime_csrf='))?.slice('hangar_runtime_csrf='.length)
+  if (!value) throw new ApiError(401, 'CSRF session is unavailable')
+  return decodeURIComponent(value)
+}
+
+async function runtimeRequest<T>(url: string, init: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, credentials: 'same-origin' })
+  let body: unknown
+  try { body = await response.clone().json() as unknown } catch { body = undefined }
+  if (!response.ok) throw new ApiError(response.status, conciseErrorMessage(response.status, response.statusText, body), body)
+  return response.json() as Promise<T>
+}
+
+export function useCharterBuilderCapability(config?: SWRConfiguration<RuntimeCapability>) {
+  return useSWR<RuntimeCapability>('/api/v0/runtime/charter-builder/capability', fetcher, { ...config, refreshInterval: 0, revalidateOnFocus: true, revalidateOnReconnect: true })
+}
+
+export function useCharterBuilderRequest(requestId: string | null, config?: SWRConfiguration<CharterBuilderRequest>) {
+  const key = requestId && RUNTIME_ID.test(requestId) ? `/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}` : null
+  return useSWR<CharterBuilderRequest>(key, (url: string) => runtimeRequest<CharterBuilderRequest>(url, { method: 'GET' }), { ...config, refreshInterval: 2000, revalidateOnFocus: true, revalidateOnReconnect: true })
+}
+
+export async function launchCharterBuilder(task: string, idempotencyKey: string): Promise<CharterBuilderRequest> {
+  return runtimeRequest<CharterBuilderRequest>('/api/v0/runtime/charter-builder/runs', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': runtimeCsrf(), 'idempotency-key': idempotencyKey }, body: JSON.stringify({ task }) })
+}
+
+export async function cancelCharterBuilder(requestId: string): Promise<CharterBuilderRequest> {
+  if (!RUNTIME_ID.test(requestId)) throw new ApiError(400, 'Invalid request ID')
+  return runtimeRequest<CharterBuilderRequest>(`/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', headers: { 'x-csrf-token': runtimeCsrf() }, body: undefined })
+}
+
 export function useModelStats(window?: DashboardWindow, config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
 export function useModelStats(config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>
 export function useModelStats(windowOrConfig?: DashboardWindow | SWRConfiguration<ModelStats>, config?: SWRConfiguration<ModelStats>) {

@@ -9,6 +9,10 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     clearMocks: true,
+    // Unit tests share process-wide env/module mocks and filesystem fixtures.
+    // Running files concurrently makes otherwise isolated suites order-sensitive;
+    // keep deterministic single-file execution in CI and local default runs.
+    fileParallelism: false,
     setupFiles: ['./vitest.polyfills.ts', './tests/setup.ts'],
     include: ['tests/unit/**/*.{test,spec}.{ts,tsx}'],
     exclude: ['tests/e2e/**', 'node_modules/**'],
@@ -16,9 +20,8 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'lcov'],
       thresholds: { branches: 75, lines: 90, functions: 90, statements: 90 },
-      // Scope the enforced gate to the behavior-heavy modules changed by this work.
-      // Route/page wiring and pre-existing presentation components remain validated by
-      // integration tests, typecheck, lint, and build rather than diluting this signal.
+      // Keep the enforced gate focused on behavior-heavy modules while explicitly
+      // measuring every runtime implementation module introduced by this task.
       include: [
         'src/lib/data/{runs,charters,cleanup}.ts',
         'src/lib/utils/timeScale.ts',
@@ -35,8 +38,14 @@ export default defineConfig({
         'src/components/runs/AgentChatTabs.tsx',
         'src/lib/data/models.ts',
         'src/lib/utils/normalizeModel.ts',
+        'src/lib/api.ts',
+        'src/lib/runtime/charterBuilder.ts',
+        'src/lib/types/runtime.ts',
+        'src/components/runtime/CharterBuilderLaunch.tsx',
+        'src/components/runtime/CharterBuilderLaunchGate.tsx',
+        'src/app/api/v0/runtime/charter-builder/**/route.ts',
       ],
     },
   },
-  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  resolve: { alias: { '@': path.resolve(__dirname, './src'), 'server-only': path.resolve(__dirname, './src/lib/runtime/serverOnlyTestStub.ts') } },
 })

@@ -1,5 +1,5 @@
 import React, { Suspense } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   useStats: vi.fn(),
   useModelStats: vi.fn(),
   useRuns: vi.fn(),
+  capability: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -19,6 +20,15 @@ vi.mock('@/lib/api', () => ({
   useModelStats: state.useModelStats,
   useRuns: state.useRuns,
 }))
+vi.mock('@/lib/runtime/charterBuilder', () => ({ getCharterBuilderCapability: state.capability }))
+vi.mock('next/headers', () => ({ cookies: vi.fn(async () => new Map()) }))
+vi.mock('@/components/runtime/CharterBuilderLaunch', () => ({ default: ({ capabilityAvailable }: { capabilityAvailable: boolean }) => <div data-testid="charter-builder-launch" data-capability={String(capabilityAvailable)} /> }))
+// The real gate is an async Server Component. This synchronous test double represents
+// its already-resolved result so Testing Library can exercise the page's nested Suspense boundary.
+vi.mock('@/components/runtime/CharterBuilderLaunchGate', () => ({ default: () => {
+  const capability = state.capability() as { available: boolean }
+  return capability.available ? <div data-testid="charter-builder-launch" data-capability="true" /> : null
+} }))
 vi.mock('@/components/charts/RunsPerDayChart', () => ({ RunsPerDayChart: () => <div data-testid="runs-chart" /> }))
 vi.mock('@/components/charts/CostPerDayChart', () => ({ CostPerDayChart: () => <div data-testid="cost-chart" /> }))
 vi.mock('@/components/charts/RunsByCharterChart', () => ({ RunsByCharterChart: () => <div data-testid="charter-chart" /> }))
@@ -43,6 +53,7 @@ beforeEach(() => {
   state.useStats.mockReset().mockReturnValue({ data: stats, isLoading: false, error: undefined })
   state.useModelStats.mockReset().mockReturnValue({ data: modelStats, isLoading: false, error: undefined })
   state.useRuns.mockReset().mockReturnValue({ data: { items: [], total: 0 }, isLoading: false, error: undefined })
+  state.capability.mockReset().mockReturnValue({ available: false, state: 'disabled' })
 })
 
 async function content() {
@@ -52,10 +63,40 @@ async function content() {
 describe('dashboard server Suspense boundary', () => {
   it('wraps client dashboard content in Suspense with a dashboard skeleton fallback', async () => {
     const { default: DashboardPage } = await import('@/app/page')
-    const element = DashboardPage()
+    const element = await DashboardPage()
     expect(element.type).toBe(Suspense)
     expect(element.props.children).toEqual(expect.anything())
     expect(element.props.fallback).toEqual(expect.objectContaining({ props: expect.objectContaining({ 'data-testid': 'dashboard-skeleton' }) }))
+  })
+})
+
+describe('dashboard capability-gated runtime controls', () => {
+  it.each([
+    ['disabled', false],
+    ['unconfigured', false],
+    ['unavailable', false],
+    ['available', true],
+  ] as const)('renders the runtime sibling only for %s capability', async (stateName, available) => {
+    state.capability.mockReturnValue({ available, state: stateName })
+    const { default: DashboardPage } = await import('@/app/page')
+    render(await DashboardPage())
+    await waitFor(() => {
+      expect(state.capability).toHaveBeenCalled()
+      if (available) expect(screen.getByTestId('charter-builder-launch')).toHaveAttribute('data-capability', 'true')
+      else expect(screen.queryByTestId('charter-builder-launch')).not.toBeInTheDocument()
+    })
+  })
+
+  it('passes only the safe boolean to the launch sibling and leaves client dashboard content unchanged', async () => {
+    state.capability.mockReturnValue({ available: true, state: 'available' })
+    const { default: DashboardPage } = await import('@/app/page')
+    render(await DashboardPage())
+    await waitFor(() => {
+      expect(state.capability).toHaveBeenCalled()
+      expect(screen.getByTestId('charter-builder-launch')).toHaveAttribute('data-capability', 'true')
+    })
+    expect(screen.getByTestId('recent-runs')).toBeInTheDocument()
+    expect(screen.queryByText(/runner|token|session secret/i)).not.toBeInTheDocument()
   })
 })
 
