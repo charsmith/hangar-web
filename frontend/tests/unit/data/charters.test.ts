@@ -285,4 +285,74 @@ describe('charter and agent producer-compatible resolution', () => {
     for (const runId of ['fallback-missing', 'fallback-malformed', 'fallback-unsafe'])
       expect(recentRuns.find((run) => run.run_id === runId)).not.toHaveProperty('liveCost')
   })
+
+  it('ignores malformed, backup, and symlink charter entries while retaining valid YAML', async () => {
+    fs.writeFileSync(path.join(hangar, 'charters/broken.yaml'), '[not: valid: yaml')
+    fs.writeFileSync(path.join(hangar, 'charters/ignored.bak.yaml'), 'kind: team\n')
+    fs.writeFileSync(path.join(hangar, 'charters/invalid-name!.yaml'), 'kind: team\n')
+    fs.symlinkSync(path.join(hangar, 'charters/team-only.yaml'), path.join(hangar, 'charters/link.yaml'))
+    const { collectCharterSourceRecords } = await data()
+    const names = collectCharterSourceRecords().map((record) => record.name)
+    expect(names).toContain('team-only')
+    expect(names).not.toContain('broken')
+    expect(names).not.toContain('ignored.bak')
+    expect(names).not.toContain('link')
+  })
+
+  it('normalizes chain and team members with missing or non-string metadata', async () => {
+    fs.writeFileSync(path.join(hangar, 'charters/edge-chain.yaml'), [
+      'kind: chain',
+      'members:',
+      '  - agent: writer.md',
+      '    cname: "  "',
+      '    model: 42',
+      '  - invalid',
+      '  - name: ""',
+    ].join('\n'))
+    fs.writeFileSync(path.join(hangar, 'charters/edge-team.yaml'), [
+      'kind: team',
+      'members:',
+      '  - agent: worker.md',
+      '    role: coordinator',
+      '    count: 2',
+      '  - name: helper',
+      '    role: unknown',
+      '    count: many',
+    ].join('\n'))
+    const { getCharter } = await data()
+    const chain = getCharter('edge-chain') as Record<string, unknown>
+    expect(chain.kind).toBe('chain')
+    expect(chain.steps).toEqual([{ agent: 'writer' }, { agent: null }])
+    expect((getCharter('edge-team') as Record<string, unknown>).members).toEqual([
+      { agent: 'worker', role: 'coordinator', count: 2 },
+      { agent: 'helper', role: 'specialist' },
+    ])
+  })
+
+  it('returns safe empty results for unavailable catalog directories and missing records', async () => {
+    process.env.HANGAR_DIR = path.join(root, 'missing-hangar')
+    process.env.CHARTERS_DIR = path.join(root, 'missing-charters')
+    process.env.AGENTS_DIR = path.join(root, 'missing-agents')
+    const { getCharter, getAgent, listCharters, listAgents } = await data()
+    expect(getCharter('missing')).toBeNull()
+    expect(getAgent('missing')).toBeNull()
+    expect(listCharters()).toEqual([])
+    expect(listAgents()).toEqual([])
+  })
+
+  it('reads agent descriptions from content and tolerates malformed frontmatter', async () => {
+    fs.writeFileSync(path.join(hangar, 'agents/content-only.md'), '# Heading\n\nUseful content description\n')
+    fs.writeFileSync(path.join(hangar, 'agents/malformed.md'), '---\n:bad: [frontmatter\n---\nFallback body')
+    const { getAgent } = await data()
+    expect(getAgent('content-only')).toMatchObject({ description: 'Useful content description' })
+    expect(getAgent('malformed')).toMatchObject({ name: 'malformed' })
+    expect(getAgent('../malformed')).toBeNull()
+  })
+
+  it('returns null when historical git lookup fails after resolving the charter', async () => {
+    initGitRepo(hangar)
+    git.execFileSync.mockImplementation(() => { throw new Error('git unavailable') })
+    const { getCharterAtCommit } = await data()
+    expect(getCharterAtCommit('duplicate', 'HEAD')).toBeNull()
+  })
 })

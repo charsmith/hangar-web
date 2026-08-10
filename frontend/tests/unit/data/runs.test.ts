@@ -957,3 +957,52 @@ describe('selected dashboard run windows', () => {
     expect((stats.costByDay as Array<Record<string, unknown>>).every((day) => typeof day.cost === 'number')).toBe(true)
   })
 })
+
+describe('run status and result classification boundaries', () => {
+  it.each([
+    ['success', 'success', 'completed', 'success'],
+    ['completed', 'completed', 'completed', 'success'],
+    ['rejected', 'rejected', 'completed', 'rejected'],
+    ['merge failed', 'merge_failed', 'partial', 'partial'],
+    ['error', 'error', 'failed', 'failure'],
+    ['delivery failure', 'delivery_failed', 'failed', 'failure'],
+    ['failed status', null, 'failed', 'failure'],
+    ['killed status', null, 'killed', 'failure'],
+    ['partial status', null, 'partial', 'partial'],
+    ['unknown', null, 'completed', 'unknown'],
+  ])('maps %s outcome/status to the safe result %s', async (_label, outcome, status, expected) => {
+    const { resolveRunResult } = await data()
+    expect(resolveRunResult(outcome as never, status as never)).toBe(expected)
+  })
+
+  it('classifies stale activity, output markers, and terminal lifecycle states without guessing private paths', async () => {
+    const { resolveDisplayStatus, getSuccessContribution } = await data()
+    const staleDir = path.join(root, 'stale')
+    fs.mkdirSync(staleDir, { recursive: true })
+    fs.writeFileSync(path.join(staleDir, 'manifest.json'), '{}')
+    const staleTime = new Date(Date.now() - 3_600_000)
+    fs.utimesSync(path.join(staleDir, 'manifest.json'), staleTime, staleTime)
+    const base = { kind: 'team', charter: 'c', run_id: 'r', task: 't', started: new Date(Date.now() - 3_600_000).toISOString(), completed: null, outcome: null, members: [] }
+    expect(resolveDisplayStatus({ ...base, team_state: 'starting' } as never, staleDir, Date.now())).toBe('failed')
+    expect(resolveDisplayStatus({ ...base, team_state: 'starting' } as never, root, Date.now())).toBe('starting')
+    const outputDir = path.join(root, 'output')
+    fs.mkdirSync(outputDir, { recursive: true }); fs.writeFileSync(path.join(outputDir, 'output.md'), 'done')
+    expect(resolveDisplayStatus({ ...base, team_state: undefined } as never, outputDir, Date.now())).toBe('partial')
+    expect(getSuccessContribution({ status: 'suspended', result: 'success' })).toEqual({ eligible: false, successful: false })
+    expect(getSuccessContribution({ status: 'completed', result: 'success' })).toEqual({ eligible: true, successful: true })
+  })
+
+  it('classifies every explicit outcome and lifecycle without leaking internal state', async () => {
+    const { resolveDisplayStatus } = await data()
+    const base = { kind: 'team', charter: 'c', task: 't', started: new Date().toISOString(), completed: null, members: [] }
+    const cases = [
+      ['success', 'completed'], ['completed', 'completed'], ['error', 'failed'],
+      ['delivery_failed', 'failed'], ['merge_failed', 'partial'], ['running', 'running'],
+      ['partial', 'partial'], ['rejected', 'rejected'],
+    ] as const
+    for (const [outcome, expected] of cases)
+      expect(resolveDisplayStatus({ ...base, run_id: outcome, outcome } as never, root, Date.now())).toBe(expected)
+    for (const teamState of ['running', 'suspended', 'completed', 'failed', 'killed'] as const)
+      expect(resolveDisplayStatus({ ...base, run_id: teamState, outcome: null, team_state: teamState } as never, root, Date.now())).toBe(teamState)
+  })
+})

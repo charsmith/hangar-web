@@ -7,7 +7,7 @@ const SECRET = 's'.repeat(32)
 const ORIGIN = 'http://localhost:3100'
 const RUNNER = 'http://runner.test:4010'
 const dto = { request_id: 'request_1', charter: 'charter-builder', state: 'queued', runner_ready: true }
-const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS'] as const
+const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS', 'HANGAR_DEV_OPERATOR_BOOTSTRAP', 'NODE_ENV'] as const
 const originalRuntimeEnv = Object.fromEntries(RUNTIME_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<(typeof RUNTIME_ENV_KEYS)[number], string | undefined>
 function restoreRuntimeEnv() {
   for (const key of RUNTIME_ENV_KEYS) {
@@ -26,7 +26,14 @@ function configure(enabled = true) {
     for (const key of ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN']) delete process.env[key]
     return
   }
-  Object.assign(process.env, { RUNNER_CONTROL_MODE: 'dev', CHARTER_BUILDER_RUNNER_URL: RUNNER, RUNNER_CONTROL_TOKEN: TOKEN, HANGAR_OPERATOR_SESSION_SECRET: SECRET, HANGAR_PUBLIC_ORIGIN: ORIGIN })
+  Object.assign(process.env, { RUNNER_CONTROL_MODE: 'dev', CHARTER_BUILDER_RUNNER_URL: RUNNER, RUNNER_CONTROL_TOKEN: TOKEN, HANGAR_OPERATOR_SESSION_SECRET: SECRET, HANGAR_PUBLIC_ORIGIN: ORIGIN, HANGAR_DEV_OPERATOR_BOOTSTRAP: 'false' })
+}
+function configureDevBootstrap() {
+  configure()
+  process.env.HANGAR_DEV_OPERATOR_BOOTSTRAP = 'true'
+}
+function bootstrapRequest(headers: Record<string, string> = {}) {
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers })
 }
 function headers(csrf = 'csrf-value', includeAuth = true, origin: string | null = ORIGIN, referer: string | null = null, sessionValue = session(), cookieCsrf = csrf) {
   const value: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie: `hangar_runtime_csrf=${cookieCsrf}${includeAuth ? `; hangar_operator_session=${sessionValue}` : ''}` }
@@ -36,6 +43,9 @@ function headers(csrf = 'csrf-value', includeAuth = true, origin: string | null 
 }
 function mockProbeAnd(...responses: Response[]) {
   vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } }))).mockImplementation(() => Promise.resolve(responses.shift() ?? new Response(JSON.stringify(dto), { status: 202, headers: { 'content-type': 'application/json' } }))))
+}
+function authenticatedCapabilityRequest() {
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { cookie: `hangar_operator_session=${session()}` } })
 }
 async function capability(request = new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`)) {
   const { GET } = await import('@/app/api/v0/runtime/charter-builder/capability/route')
@@ -65,7 +75,7 @@ afterAll(() => restoreRuntimeEnv())
 describe('charter-builder capability route', () => {
   it('returns only the safe capability object, no-store, and provisions a CSRF cookie', async () => {
     configure(); mockProbeAnd()
-    const response = await capability()
+    const response = await capability(authenticatedCapabilityRequest())
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ available: true, state: 'available' })
     expect(response.headers.get('cache-control')).toBe('no-store')
@@ -87,7 +97,7 @@ describe('charter-builder capability route', () => {
     if (state === 'disabled') configure(false)
     else if (state === 'unconfigured') configure(true), delete process.env.RUNNER_CONTROL_TOKEN
     else configure(), vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')))
-    const response = await capability()
+    const response = await capability(authenticatedCapabilityRequest())
     const body = await response.json()
     expect(body).toEqual({ available: false, state })
     expect(JSON.stringify(body)).not.toMatch(/token|runner|secret|down/i)
@@ -283,6 +293,117 @@ describe('charter-builder status and cancellation routes', () => {
     configure(false); const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
     expect((await status('request_1')).status).toBe(403)
     expect((await status('request_1', 'DELETE')).status).toBe(403)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('capability authentication and local bootstrap boundary', () => {
+  it('does not probe for an anonymous operator request', async () => {
+    configure()
+    process.env.RUNNER_CONTROL_MODE = 'operator'
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('does not probe for dev when bootstrap is disabled', async () => {
+    configure()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('probes and provisions a session only for an eligible browser-like dev bootstrap', async () => {
+    configureDevBootstrap()
+    mockProbeAnd()
+    const response = await capability(bootstrapRequest({ referer: `${ORIGIN}/`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: true, state: 'available' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1)
+    const cookie = response.headers.get('set-cookie') ?? ''
+    expect(cookie).toMatch(/hangar_operator_session=local-dev\./)
+    expect(cookie).toMatch(/HttpOnly/i)
+    expect(cookie).toMatch(/SameSite=Lax/i)
+    expect(cookie).toMatch(/Path=\//i)
+    expect(cookie).toMatch(/Max-Age=3600/i)
+    expect(cookie).not.toMatch(/RUNNER_CONTROL_TOKEN|HANGAR_OPERATOR_SESSION_SECRET|token|secret/i)
+  })
+
+  it('accepts missing Origin with exact Referer or same-origin fetch metadata', async () => {
+    configureDevBootstrap()
+    mockProbeAnd()
+    const byReferer = await capability(bootstrapRequest({ referer: `${ORIGIN}/` }))
+    expect((await byReferer.json()).available).toBe(true)
+    configureDevBootstrap(); mockProbeAnd()
+    const byFetchMetadata = await capability(bootstrapRequest({ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect((await byFetchMetadata.json()).available).toBe(true)
+  })
+
+  it.each([
+    ['missing browser proof', {}],
+    ['unsafe Referer', { referer: 'https://evil.example/page', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }],
+    ['mismatched Origin', { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }],
+  ])('rejects %s without probing or setting bootstrap cookie', async (_label, requestHeaders) => {
+    configureDevBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(bootstrapRequest(requestHeaders))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('rejects a forged forwarded localhost identity when actual Host is unsafe', async () => {
+    configureDevBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(new NextRequest('http://localhost.evil.example:3100/api/v0/runtime/charter-builder/capability', { headers: { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' } }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('never gives operator mode a development bootstrap cookie', async () => {
+    configureDevBootstrap()
+    process.env.RUNNER_CONTROL_MODE = 'operator'
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(bootstrapRequest({ referer: `${ORIGIN}/`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('preserves safe DTO and no-store response behavior on bootstrap', async () => {
+    configureDevBootstrap(); mockProbeAnd(new Response(JSON.stringify({ request_id: 'capability-probe', charter: 'charter-builder', state: 'running', runner_ready: true, token: TOKEN, path: '/private' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: true, state: 'available' })
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(JSON.stringify(response)).not.toMatch(/runner\.test|token|secret|private|local-dev/)
+  })
+
+  it('allows a launch after browser-like bootstrap using the signed cookie, while no-cookie launch remains unauthorized', async () => {
+    configureDevBootstrap()
+    mockProbeAnd(new Response(JSON.stringify({ request_id: 'capability-probe', charter: 'charter-builder', state: 'running', runner_ready: true }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const capabilityResponse = await capability(bootstrapRequest({ referer: `${ORIGIN}/`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    const setCookie = capabilityResponse.headers.get('set-cookie') ?? ''
+    const operatorCookie = setCookie.match(/hangar_operator_session=([^;]+)/)?.[1]
+    const csrfCookie = setCookie.match(/hangar_runtime_csrf=([^;]+)/)?.[1]
+    expect(operatorCookie).toBeTruthy()
+    expect(csrfCookie).toBeTruthy()
+
+    mockProbeAnd(new Response(JSON.stringify(dto), { status: 202, headers: { 'content-type': 'application/json' } }))
+    const launchResponse = await launch({ task: 'build' }, { sessionValue: decodeURIComponent(operatorCookie ?? ''), csrf: csrfCookie, cookieCsrf: csrfCookie, key: 'launch_1234' })
+    expect(launchResponse.status).toBe(202)
+
+    configureDevBootstrap(); const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
+    expect((await launch({ task: 'build' }, { auth: false, key: 'launch_1234' })).status).toBe(401)
     expect(fetch).not.toHaveBeenCalled()
   })
 })

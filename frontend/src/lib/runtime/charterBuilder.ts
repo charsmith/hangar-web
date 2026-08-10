@@ -1,7 +1,7 @@
 import 'server-only'
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import type { NextRequest } from 'next/server'
+import type { NextRequest, NextResponse } from 'next/server'
 import type { CharterBuilderRequest, RuntimeCapability } from '@/lib/types/runtime'
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/
@@ -19,6 +19,7 @@ export interface RuntimeConfig {
   sessionSecret: string | null
   publicOrigin: string | null
   timeoutMs: number
+  devOperatorBootstrap: boolean
 }
 
 interface CapabilityOptions { requireSession?: boolean }
@@ -56,24 +57,36 @@ function boundedTimeout(value: string | undefined): number {
   return Math.min(3000, Math.max(250, Math.trunc(parsed)))
 }
 
+function baseConfig(state: RuntimeConfigState, mode: string, runnerUrlValue: string | null, token: string | null, sessionSecret: string | null, publicOrigin: string | null, timeoutMs: number, devOperatorBootstrap: boolean): RuntimeConfig {
+  return { state, mode, runnerUrl: runnerUrlValue, token, sessionSecret, publicOrigin, timeoutMs, devOperatorBootstrap }
+}
+
+function loopbackHostname(value: string): boolean {
+  const hostname = value.toLowerCase().replace(/^\[|\]$/g, '')
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+}
+
 export function getRuntimeConfig(): RuntimeConfig {
   const mode = env('RUNNER_CONTROL_MODE') ?? 'disabled'
-  if (!ENABLED_MODES.has(mode)) return { state: 'disabled', mode, runnerUrl: null, token: null, sessionSecret: null, publicOrigin: null, timeoutMs: boundedTimeout(env('HANGAR_RUNTIME_TIMEOUT_MS')) }
+  const timeoutMs = boundedTimeout(env('HANGAR_RUNTIME_TIMEOUT_MS'))
+  const requestedBootstrap = env('HANGAR_DEV_OPERATOR_BOOTSTRAP') === 'true'
+  const devOperatorBootstrap = mode === 'dev' && requestedBootstrap && process.env.NODE_ENV !== 'production'
+  if (!ENABLED_MODES.has(mode) || (mode === 'dev' && process.env.NODE_ENV === 'production')) return baseConfig('disabled', mode, null, null, null, null, timeoutMs, false)
   const url = runnerUrl(env('CHARTER_BUILDER_RUNNER_URL'))
   const token = canonicalToken(env('RUNNER_CONTROL_TOKEN'))
   const secret = env('HANGAR_OPERATOR_SESSION_SECRET') ?? null
   const rawOrigin = env('HANGAR_PUBLIC_ORIGIN')
   let origin = rawOrigin ?? null
-  if (mode === 'operator' && origin === null) return { state: 'unconfigured', mode, runnerUrl: url, token, sessionSecret: secret, publicOrigin: origin, timeoutMs: boundedTimeout(env('HANGAR_RUNTIME_TIMEOUT_MS')) }
   if (origin !== null) {
     try {
       const parsed = new URL(origin)
       if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) origin = null
+      else if (devOperatorBootstrap && !loopbackHostname(parsed.hostname)) origin = null
       else origin = parsed.origin
     } catch { origin = null }
   }
-  if (!url || !token || !secret || (mode === 'operator' && !origin) || (rawOrigin !== undefined && !origin)) return { state: 'unconfigured', mode, runnerUrl: url, token, sessionSecret: secret, publicOrigin: origin, timeoutMs: boundedTimeout(env('HANGAR_RUNTIME_TIMEOUT_MS')) }
-  return { state: 'configured', mode, runnerUrl: url, token, sessionSecret: secret, publicOrigin: origin, timeoutMs: boundedTimeout(env('HANGAR_RUNTIME_TIMEOUT_MS')) }
+  const invalid = !url || !token || !secret || (mode === 'operator' && !origin) || (rawOrigin !== undefined && !origin) || (devOperatorBootstrap && !origin)
+  return baseConfig(invalid ? 'unconfigured' : 'configured', mode, url, token, secret, origin, timeoutMs, devOperatorBootstrap && !invalid)
 }
 
 function cookieValue(request: Request | undefined, name: string): string | null {
@@ -101,6 +114,55 @@ export function hasValidOperatorSession(request: Request, config = getRuntimeCon
   const actualBytes = Buffer.from(signature, 'base64url')
   const expectedBytes = Buffer.from(expected, 'base64url')
   return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
+}
+
+function actualRequestOrigin(request: Request): string | null {
+  try {
+    const parsed = new URL(request.url)
+    const host = request.headers.get('host') ?? parsed.host
+    if (!host || host.includes('/') || host.includes('\\')) return null
+    return new URL(`${parsed.protocol}//${host}/`).origin
+  } catch {
+    return null
+  }
+}
+
+function exactOriginHeader(request: Request, expected: string): boolean {
+  const origin = request.headers.get('origin')
+  if (origin && origin !== expected) return false
+  const referer = request.headers.get('referer')
+  if (referer) {
+    try { if (new URL(referer).origin !== expected) return false } catch { return false }
+  }
+  return true
+}
+
+function configuredLoopbackRequest(request: Request, config: RuntimeConfig): boolean {
+  if (!config.publicOrigin || !config.devOperatorBootstrap || config.mode !== 'dev' || config.state !== 'configured') return false
+  const actual = actualRequestOrigin(request)
+  return actual === config.publicOrigin
+}
+
+export function canRenderDevBootstrapNavigation(request: Request, config: RuntimeConfig): boolean {
+  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  return request.headers.get('sec-fetch-mode') === 'navigate' && request.headers.get('sec-fetch-dest') === 'document'
+}
+
+export function canBootstrapDevOperatorSession(request: Request, config: RuntimeConfig): boolean {
+  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  const origin = request.headers.get('origin')
+  const referer = request.headers.get('referer')
+  if (origin || referer) return true
+  return request.headers.get('sec-fetch-site') === 'same-origin' && ['cors', 'same-origin', 'no-cors'].includes(request.headers.get('sec-fetch-mode') ?? '')
+}
+
+export function provisionDevOperatorSession(response: NextResponse, request: Request, config: RuntimeConfig): void {
+  if (!canBootstrapDevOperatorSession(request, config) || hasValidOperatorSession(request, config) || !config.sessionSecret) return
+  const identity = 'local-dev'
+  const signature = createHmac('sha256', config.sessionSecret).update(identity).digest('base64url')
+  let secure = false
+  try { secure = new URL(request.url).protocol === 'https:' } catch { return }
+  response.cookies.set({ name: 'hangar_operator_session', value: `${identity}.${signature}`, httpOnly: true, sameSite: 'lax', secure, path: '/', maxAge: 3600 })
 }
 
 export function isSafeCharterBuilderRequestId(value: string): boolean { return REQUEST_ID_PATTERN.test(value) }
@@ -150,7 +212,8 @@ export async function getCharterBuilderCapability(request?: Request, options: Ca
   const config = getRuntimeConfig()
   if (config.state === 'disabled') return { available: false, state: 'disabled' }
   if (config.state !== 'configured') return { available: false, state: 'unconfigured' }
-  if (options.requireSession !== false && (!request || !hasValidOperatorSession(request, config))) return { available: false, state: 'unconfigured' }
+  const navigationGate = request ? canRenderDevBootstrapNavigation(request, config) : false
+  if (options.requireSession !== false && (!request || (!hasValidOperatorSession(request, config) && !canBootstrapDevOperatorSession(request, config) && !navigationGate))) return { available: false, state: 'unconfigured' }
   const available = await probe(config)
   return available ? { available: true, state: 'available' } : { available: false, state: 'unavailable' }
 }

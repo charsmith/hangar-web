@@ -9,7 +9,7 @@ const SECRET = 'z'.repeat(32)
 const ORIGIN = 'http://localhost:3100'
 const RUNNER = 'https://private-runner.example:9443'
 const signed = `operator.${createHmac('sha256', SECRET).update('operator').digest('base64url')}`
-const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS'] as const
+const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS', 'HANGAR_DEV_OPERATOR_BOOTSTRAP', 'NODE_ENV'] as const
 const originalRuntimeEnv = Object.fromEntries(RUNTIME_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<(typeof RUNTIME_ENV_KEYS)[number], string | undefined>
 function restoreRuntimeEnv() {
   for (const key of RUNTIME_ENV_KEYS) {
@@ -66,5 +66,30 @@ describe('charter-builder token and DTO security boundary', () => {
     expect(api).not.toMatch(/RUNNER_CONTROL_TOKEN|HANGAR_OPERATOR_SESSION_SECRET|CHARTER_BUILDER_RUNNER_URL/)
     expect(api).not.toContain(RUNNER)
     expect(types).not.toMatch(/process\.env|server-only|RUNNER_CONTROL_TOKEN|HANGAR_OPERATOR_SESSION_SECRET/)
+  })
+
+  it('keeps bootstrap implementation server-only and does not place secrets in browser-safe source', async () => {
+    const [api, types, browserTypes] = await Promise.all([
+      readFile(resolve(process.cwd(), 'src/lib/api.ts'), 'utf8'),
+      readFile(resolve(process.cwd(), 'src/lib/types/runtime.ts'), 'utf8'),
+      readFile(resolve(process.cwd(), 'src/components/runtime/CharterBuilderLaunch.tsx'), 'utf8'),
+    ])
+    for (const source of [api, types, browserTypes]) {
+      expect(source).not.toMatch(/RUNNER_CONTROL_TOKEN|HANGAR_OPERATOR_SESSION_SECRET|CHARTER_BUILDER_RUNNER_URL|HANGAR_DEV_OPERATOR_BOOTSTRAP/)
+      expect(source).not.toMatch(/local-dev|signature|sessionSecret|runnerUrl/i)
+    }
+  })
+
+  it('does not serialize the server runtime config in capability or launch responses', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ request_id: 'request_1', charter: 'charter-builder', state: 'queued', runner_ready: true, token: TOKEN, session_secret: SECRET, runner_url: RUNNER }), { status: 202, headers: { 'content-type': 'application/json' } })))
+    const { POST } = await import('@/app/api/v0/runtime/charter-builder/runs/route')
+    const body = await (await POST(request())).json()
+    const serialized = JSON.stringify(body)
+    expect(serialized).not.toContain(TOKEN)
+    expect(serialized).not.toContain(SECRET)
+    expect(serialized).not.toContain(RUNNER)
+    expect(body).toEqual({ request_id: 'request_1', charter: 'charter-builder', state: 'queued', runner_ready: true })
   })
 })

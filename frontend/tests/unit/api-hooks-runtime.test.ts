@@ -92,4 +92,19 @@ describe('charter-builder client hooks and same-origin helpers', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'session expired' }), { status: 401 })))
     await expect(launchCharterBuilder('build it', 'launch_1234')).rejects.toMatchObject({ status: 401 })
   })
+
+  it('uses a generic HTTP status when a runtime error body is malformed JSON', async () => {
+    Object.defineProperty(document, 'cookie', { configurable: true, value: 'hangar_runtime_csrf=csrf-token' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{bad', { status: 502, statusText: 'Bad Gateway', headers: { 'content-type': 'application/json' } })))
+    const { launchCharterBuilder } = await hooks()
+    await expect(launchCharterBuilder('build it', 'launch_1234')).rejects.toMatchObject({ status: 502, message: 'Bad Gateway', body: undefined })
+  })
+
+  it('uses a generic status fallback when runtime response body parsing throws', async () => {
+    Object.defineProperty(document, 'cookie', { configurable: true, value: 'hangar_runtime_csrf=csrf-token' })
+    const response = new Response(JSON.stringify({ error: 'private' }), { status: 503 })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ...response, ok: false, status: 503, statusText: 'Service Unavailable', clone: () => ({ json: () => { throw new Error('clone failed') } }), json: () => Promise.resolve({ error: 'private' }) }))
+    const { launchCharterBuilder } = await hooks()
+    await expect(launchCharterBuilder('build it', 'launch_1234')).rejects.toMatchObject({ status: 503, message: 'Service Unavailable' })
+  })
 })

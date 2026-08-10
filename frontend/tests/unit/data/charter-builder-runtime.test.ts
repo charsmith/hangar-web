@@ -1,11 +1,11 @@
 import { createHmac } from 'node:crypto'
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TOKEN = Buffer.alloc(32, 7).toString('base64url')
 const SECRET = 'a'.repeat(32)
 const RUNNER = 'http://runner.internal:4010'
-const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS'] as const
+const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS', 'HANGAR_DEV_OPERATOR_BOOTSTRAP', 'NODE_ENV'] as const
 const originalRuntimeEnv = Object.fromEntries(RUNTIME_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<(typeof RUNTIME_ENV_KEYS)[number], string | undefined>
 function restoreRuntimeEnv() {
   for (const key of RUNTIME_ENV_KEYS) {
@@ -31,6 +31,7 @@ function configure(overrides: Record<string, string | undefined> = {}) {
   process.env.HANGAR_OPERATOR_SESSION_SECRET = SECRET
   process.env.HANGAR_PUBLIC_ORIGIN = 'http://localhost:3100'
   process.env.HANGAR_RUNTIME_TIMEOUT_MS = '1000'
+  process.env.HANGAR_DEV_OPERATOR_BOOTSTRAP = 'false'
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -208,5 +209,204 @@ describe('charter-builder runtime capability and safe configuration', () => {
     expect(isSafeCharterBuilderRequestId('a234567')).toBe(false)
     expect(isSafeCharterBuilderRequestId('a'.repeat(129))).toBe(false)
     for (const value of ['', '-abcdefg', '_abcdefg', 'a/bcdefgh', 'a%2Fbcdefg', '../abcdef', 'a bbbbbb']) expect(isSafeCharterBuilderRequestId(value)).toBe(false)
+  })
+})
+
+describe('explicit local development bootstrap policy', () => {
+  function bootstrapRequest(url = 'http://localhost:3100/api/v0/runtime/charter-builder/capability', headers: Record<string, string> = {}) {
+    return new NextRequest(url, { headers })
+  }
+
+  it('keeps dev bootstrap disabled by default and reports that it is not enabled', async () => {
+    configure()
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    expect(config.state).toBe('configured')
+    expect(config.devOperatorBootstrap).toBe(false)
+  })
+
+  it('enables bootstrap only for the exact true value', async () => {
+    for (const value of ['true', 'TRUE', ' true', '1', 'yes', 'true ']) {
+      configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: value })
+      const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+      expect(getRuntimeConfig().devOperatorBootstrap, value).toBe(value === 'true')
+      vi.resetModules()
+    }
+  })
+
+  it('rejects dev bootstrap in production and ignores it in operator mode', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', NODE_ENV: 'production' })
+    let runtime = await import('@/lib/runtime/charterBuilder')
+    expect(runtime.getRuntimeConfig().state).toBe('disabled')
+    vi.resetModules()
+    configure({ RUNNER_CONTROL_MODE: 'operator', HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', NODE_ENV: 'test' })
+    runtime = await import('@/lib/runtime/charterBuilder')
+    expect(runtime.getRuntimeConfig().devOperatorBootstrap).toBe(false)
+  })
+
+  it.each(['', undefined, 'https://localhost:3100/private', 'http://localhost:3100/?x=1', 'http://localhost:3100/#fragment', 'http://user:pass@localhost:3100/', 'http://192.168.1.2:3100/'])('treats invalid or non-loopback bootstrap public origins as unconfigured (%j)', async (origin) => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: origin })
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(getRuntimeConfig().state).toBe('unconfigured')
+  })
+
+  it.each([
+    'http://localhost:3100/',
+    'http://127.0.0.1:3100/',
+    'http://[::1]:3100/',
+  ])('accepts exact normalized loopback bootstrap origin %s', async (origin) => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: origin })
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(getRuntimeConfig()).toMatchObject({ state: 'configured', publicOrigin: new URL(origin).origin, devOperatorBootstrap: true })
+  })
+
+  it.each(['http://localhost.evil.example:3100/', 'http://127.0.0.1.evil.example:3100/', 'http://evil-localhost:3100/', 'http://lan.example:3100/'])('rejects loopback hostname lookalike %s', async (origin) => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: origin })
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(getRuntimeConfig().state).toBe('unconfigured')
+  })
+
+  it('accepts a safe top-level localhost navigation without Origin', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canRenderDevBootstrapNavigation } = await import('@/lib/runtime/charterBuilder')
+    expect(canRenderDevBootstrapNavigation(bootstrapRequest('http://localhost:3100/', { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }), getRuntimeConfig())).toBe(true)
+  })
+
+  it.each([
+    ['non-loopback host', 'http://localhost.evil.example:3100/'],
+    ['mismatched origin', 'http://localhost:3100/'],
+  ])('rejects unsafe top-level navigation (%s)', async (_label, url) => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canRenderDevBootstrapNavigation } = await import('@/lib/runtime/charterBuilder')
+    const headers = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', ...(url.endsWith('/') ? { origin: 'https://evil.example' } : {}) }
+    expect(canRenderDevBootstrapNavigation(bootstrapRequest(url, headers), getRuntimeConfig())).toBe(false)
+  })
+
+  it('accepts exact Origin or exact Referer browser proof for capability bootstrap', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { origin: 'http://localhost:3100', 'sec-fetch-mode': 'cors' }), config)).toBe(true)
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { referer: 'http://localhost:3100/' }), config)).toBe(true)
+  })
+
+  it('requires same-origin fetch metadata when Origin and Referer are absent', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, {}), config)).toBe(false)
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }), config)).toBe(true)
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate' }), config)).toBe(false)
+  })
+
+  it('rejects unsafe Referer and forged forwarded host/protocol even with favorable fetch metadata', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    expect(canBootstrapDevOperatorSession(bootstrapRequest('http://localhost.evil.example:3100/', { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }), config)).toBe(false)
+    expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { referer: 'https://evil.example/', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }), config)).toBe(false)
+  })
+
+  it('provisions a fixed local-dev signed HttpOnly session without accepting browser identity', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession, provisionDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const request = bootstrapRequest(undefined, { referer: 'http://localhost:3100/' })
+    const response = NextResponse.json({ ok: true })
+    expect(canBootstrapDevOperatorSession(request, getRuntimeConfig())).toBe(true)
+    provisionDevOperatorSession(response, request, getRuntimeConfig())
+    const cookie = response.headers.get('set-cookie') ?? ''
+    expect(cookie).toMatch(/hangar_operator_session=local-dev\.[A-Za-z0-9_-]+/)
+    expect(cookie).toMatch(/HttpOnly/i)
+    expect(cookie).toMatch(/SameSite=Lax/i)
+    expect(cookie).toMatch(/Path=\//i)
+    expect(cookie).toMatch(/Max-Age=3600/i)
+    expect(cookie).not.toMatch(/browser|signature-from-input|token|secret/i)
+  })
+
+  it.each(['operator', 'production', 'disabled'])('does not provision a session for %s mode', async (mode) => {
+    configure({ RUNNER_CONTROL_MODE: mode === 'production' ? 'dev' : mode, HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', NODE_ENV: mode === 'production' ? 'production' : 'test' })
+    const { getRuntimeConfig, provisionDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const response = NextResponse.json({ ok: true })
+    provisionDevOperatorSession(response, bootstrapRequest(undefined, { referer: 'http://localhost:3100/' }), getRuntimeConfig())
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
+})
+
+describe('runtime defensive and browser-boundary edge cases', () => {
+  function bootstrapRequest(url = 'http://localhost:3100/api/v0/runtime/charter-builder/capability', headers: Record<string, string> = {}) {
+    return new NextRequest(url, { headers })
+  }
+
+  it.each([
+    ['', 'hangar_operator_session='],
+    ['missing signature', 'hangar_operator_session=operator'],
+    ['invalid identity', 'hangar_operator_session=bad%2Fidentity.signature'],
+    ['invalid signature', 'hangar_operator_session=operator.not%2Asignature'],
+    ['malformed encoding', 'hangar_operator_session=%ZZ'],
+  ])('rejects %s session cookies without network access', async (_label, cookie) => {
+    configure()
+    const { getRuntimeConfig, hasValidOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    expect(hasValidOperatorSession(new NextRequest('http://localhost:3100/', { headers: { cookie } }), getRuntimeConfig())).toBe(false)
+  })
+
+  it('rejects an actual Host header containing path delimiters instead of trusting the URL host', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const request = new Request('http://localhost:3100/', { headers: { host: 'localhost:3100/evil', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' } })
+    expect(canBootstrapDevOperatorSession(request, getRuntimeConfig())).toBe(false)
+  })
+
+  it('rejects malformed or cross-origin Referer before considering navigation metadata', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canRenderDevBootstrapNavigation, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    for (const referer of ['not a URL', 'https://evil.example/page']) {
+      const request = bootstrapRequest(undefined, { referer, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-site': 'same-origin' })
+      expect(canRenderDevBootstrapNavigation(request, config)).toBe(false)
+      expect(canBootstrapDevOperatorSession(request, config)).toBe(false)
+    }
+  })
+
+  it.each([
+    [{ 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'document' }],
+    [{ 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'empty' }],
+  ])('does not treat non-document fetch metadata as top-level navigation', async (headers) => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canRenderDevBootstrapNavigation } = await import('@/lib/runtime/charterBuilder')
+    expect(canRenderDevBootstrapNavigation(bootstrapRequest(undefined, headers), getRuntimeConfig())).toBe(false)
+  })
+
+  it('preserves a valid existing session when asked to provision development access', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, provisionDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    const identity = 'operator'
+    const signature = createHmac('sha256', SECRET).update(identity).digest('base64url')
+    const request = bootstrapRequest(undefined, { referer: 'http://localhost:3100/', cookie: `hangar_operator_session=${identity}.${signature}` })
+    const response = NextResponse.json({ ok: true })
+    provisionDevOperatorSession(response, request, config)
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('marks a bootstrap session Secure when the actual request is HTTPS', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: 'https://localhost:3100' })
+    const { getRuntimeConfig, provisionDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const request = bootstrapRequest('https://localhost:3100/api/v0/runtime/charter-builder/capability', { referer: 'https://localhost:3100/' })
+    const response = NextResponse.json({ ok: true })
+    provisionDevOperatorSession(response, request, getRuntimeConfig())
+    expect(response.headers.get('set-cookie')).toMatch(/Secure/i)
+  })
+
+  it('uses the request origin fallback when no public origin is configured for same-origin checks', async () => {
+    const { sameOrigin } = await import('@/lib/runtime/charterBuilder')
+    const config = { state: 'configured', mode: 'operator', runnerUrl: RUNNER, token: TOKEN, sessionSecret: SECRET, publicOrigin: null, timeoutMs: 1000, devOperatorBootstrap: false } as const
+    expect(sameOrigin(new Request('http://localhost:3100/', { headers: { origin: 'http://localhost:3100' } }), config, true)).toBe(true)
+    expect(sameOrigin(new Request('http://localhost:3100/'), config, true)).toBe(false)
+  })
+
+  it('rejects invalid UTF-8 task bodies before parsing JSON', async () => {
+    const { readTask } = await import('@/lib/runtime/charterBuilder')
+    const request = new Request('http://localhost:3100/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: new Uint8Array([0xff, 0xfe]) })
+    expect(await readTask(request)).toBeNull()
   })
 })

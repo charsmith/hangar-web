@@ -254,4 +254,27 @@ describe('MessageModal', () => {
     await userEvent.click(screen.getByRole('button', { name: /close/i }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('omits the body panel when both body and preview are absent', () => {
+    const empty = makeEvent(0, { body: undefined, preview: undefined, event: 'broadcast', msg_id: undefined })
+    render(<MessageModal event={empty} events={[empty]} onClose={onClose} onJumpToReply={onJumpToReply} />)
+    expect(screen.queryByTestId('markdown-renderer')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /previous/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /next/i })).toBeDisabled()
+  })
+
+  it('renders subtask duration only when both timestamps are present', () => {
+    const task = { ...TASKS[0], started_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:02Z' }
+    const { rerender } = render(<MessageModal event={SEND_EVENT} events={[SEND_EVENT]} tasks={[task]} onClose={onClose} onJumpToReply={onJumpToReply} />)
+    expect(screen.getByText(/Duration:/)).toHaveTextContent('2.0s')
+    const incomplete = { ...TASKS[0], started_at: '2026-01-01T00:00:00Z', completed_at: undefined }
+    rerender(<MessageModal event={SEND_EVENT} events={[SEND_EVENT]} tasks={[incomplete]} onClose={onClose} onJumpToReply={onJumpToReply} />)
+    expect(screen.queryByText(/Duration:/)).not.toBeInTheDocument()
+  })
+
+  it('resets internal navigation when the selected event prop changes', () => {
+    const { rerender } = render(<MessageModal event={SEND_EVENT} events={[SEND_EVENT, REPLY_EVENT]} onClose={onClose} onJumpToReply={onJumpToReply} />)
+    rerender(<MessageModal event={REPLY_EVENT} events={[SEND_EVENT, REPLY_EVENT]} onClose={onClose} onJumpToReply={onJumpToReply} />)
+    expect(screen.getByRole('dialog')).toHaveTextContent(/worker-a/)
+  })
 })

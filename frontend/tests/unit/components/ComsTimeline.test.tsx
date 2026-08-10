@@ -232,4 +232,43 @@ describe('ComsTimeline', () => {
     )
     expect(container.querySelector('[data-kind="retry-link"]')).toBeNull()
   })
+
+  it('colors activity blocks using normal, slow, and p75 step timing thresholds', () => {
+    const events = [
+      makeEvent(0, { event: 'send', from: 'coordinator', to: 'worker-a', msg_id: 'normal' }),
+      makeEvent(100, { event: 'receive', from: 'worker-a', msg_id: 'normal' }),
+      makeEvent(200, { event: 'reply', from: 'worker-a', msg_id: 'normal' }),
+      makeEvent(300, { event: 'send', from: 'coordinator', to: 'worker-a', msg_id: 'p75' }),
+      makeEvent(400, { event: 'receive', from: 'worker-a', msg_id: 'p75' }),
+      makeEvent(600, { event: 'reply', from: 'worker-a', msg_id: 'p75' }),
+      makeEvent(700, { event: 'send', from: 'coordinator', to: 'worker-a', msg_id: 'slow' }),
+      makeEvent(800, { event: 'receive', from: 'worker-a', msg_id: 'slow' }),
+      makeEvent(1_800, { event: 'reply', from: 'worker-a', msg_id: 'slow' }),
+    ]
+    const tasks = [
+      { id: 'normal-task', msg_id: 'normal', status: 'done', step: 'normal-step', assignee: 'worker-a' },
+      { id: 'p75-task', msg_id: 'p75', status: 'done', step: 'p75-step', assignee: 'worker-a' },
+      { id: 'slow-task', msg_id: 'slow', status: 'done', step: 'slow-step', assignee: 'worker-a' },
+    ] as TaskSubtask[]
+    const stepStats = {
+      'normal-step': { samples: [], medianMs: 500, p75Ms: 500, slowThresholdMs: 5_000 },
+      'p75-step': { samples: [], medianMs: 100, p75Ms: 100, slowThresholdMs: 5_000 },
+      'slow-step': { samples: [], medianMs: 100, p75Ms: 500, slowThresholdMs: 900 },
+    }
+    render(<ComsTimeline events={events} tasks={tasks} stepStats={stepStats} onEventClick={vi.fn()} />)
+    expect(document.querySelector('[data-msg-id="normal"]')).toHaveAttribute('fill', 'oklch(0.65 0.20 250)')
+    expect(document.querySelector('[data-msg-id="p75"]')).toHaveAttribute('fill', 'oklch(0.80 0.17 80)')
+    expect(document.querySelector('[data-msg-id="slow"]')).toHaveAttribute('fill', 'oklch(0.65 0.22 27)')
+  })
+
+  it('uses the fixed fallback width when ResizeObserver is unavailable', () => {
+    const previous = globalThis.ResizeObserver
+    delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver
+    try {
+      render(<ComsTimeline events={[]} onEventClick={vi.fn()} />)
+      expect(document.querySelector('svg')).toBeInTheDocument()
+    } finally {
+      globalThis.ResizeObserver = previous
+    }
+  })
 })

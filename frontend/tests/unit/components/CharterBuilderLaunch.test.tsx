@@ -132,4 +132,42 @@ describe('CharterBuilderLaunch accessible runtime controls', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/error|failed|missing|session|unavailable/i)
     expect(screen.getByRole('alert')).not.toHaveTextContent(/token|manifest|\/private/i)
   })
+
+  it('shows a generic capability error without exposing the response detail', async () => {
+    state.capability.mockReturnValue({ data: undefined, error: { status: 500, message: 'private runner detail' }, isLoading: false })
+    const Launch = await component(); render(<Launch capabilityAvailable />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/runtime session/i)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/private runner detail|token|runner\.internal/i)
+  })
+
+  it('shows the generic status fallback for a non-HTTP request error', async () => {
+    state.request.mockReturnValue({ data: undefined, error: new Error('private status detail'), isLoading: false })
+    const Launch = await component(); render(<Launch capabilityAvailable />)
+    await userEvent.type(screen.getByRole('textbox', { name: /task/i }), 'Build')
+    fireEvent.click(screen.getByRole('button', { name: /launch/i }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/unable to read/i))
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/private status detail/i)
+  })
+
+  it('renders waiting status while a request has started but has no response yet', async () => {
+    state.request.mockReturnValue({ data: undefined, error: undefined, isLoading: false })
+    const Launch = await component(); const { rerender } = render(<Launch capabilityAvailable />)
+    await userEvent.type(screen.getByRole('textbox', { name: /task/i }), 'Build')
+    fireEvent.click(screen.getByRole('button', { name: /launch/i }))
+    await waitFor(() => expect(screen.getByText(/request_1: waiting for status/i)).toBeInTheDocument())
+    rerender(<Launch capabilityAvailable />)
+    expect(screen.getByRole('status')).toHaveTextContent(/waiting/i)
+  })
+
+  it('keeps cancellation state visible when the server returns a non-terminal cancellation response', async () => {
+    state.request.mockReturnValue({ data: { ...queued, state: 'running' }, error: undefined, isLoading: false })
+    state.cancel.mockResolvedValue({ ...queued, state: 'running' })
+    const Launch = await component(); render(<Launch capabilityAvailable />)
+    await userEvent.type(screen.getByRole('textbox', { name: /task/i }), 'Build')
+    fireEvent.click(screen.getByRole('button', { name: /launch/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/cancellation requested/i))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
 })

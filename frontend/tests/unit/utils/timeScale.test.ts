@@ -185,6 +185,23 @@ describe('timeToX with suspend bands', () => {
     const xWith = timeToX(BASE_MS + 9_000, scaleWithBand)
     expect(xWith).toBeLessThan(xNo)
   })
+
+  it('maps a timestamp inside a suspend band proportionally across the collapsed width', () => {
+    const scale = buildTimeScale([makeEvent({ tsOffsetMs: 0 }), suspend(1_000), resume(3_000), makeEvent({ tsOffsetMs: 4_000 })], 1_000, 100)
+    const start = timeToX(BASE_MS + 1_000, scale)
+    const middle = timeToX(BASE_MS + 2_000, scale)
+    const end = timeToX(BASE_MS + 3_000, scale)
+    expect(middle).toBeCloseTo(start + 50, 5)
+    expect(end - start).toBe(100)
+  })
+
+  it('uses zero timestamps and no bands when all event timestamps are invalid', () => {
+    const scale = buildTimeScale([{ ts: 'invalid', event: 'send', from: 'a' }], 500)
+    expect(scale.tMinMs).toBe(0)
+    expect(scale.tMaxMs).toBe(0)
+    expect(scale.suspendBands).toEqual([])
+    expect(timeToX(0, scale)).toBe(250)
+  })
 })
 
 // ─── buildAgentOrder ────────────────────────────────────────────────────────
@@ -221,6 +238,26 @@ describe('buildAgentOrder', () => {
     const order = buildAgentOrder(events)
     // worker-a joined; observer did not → observer comes after worker-a
     expect(order.indexOf('worker-a')).toBeLessThan(order.indexOf('observer'))
+  })
+
+  it('chooses the higher-volume coordinator when multiple senders have replies', () => {
+    const events: ComsEvent[] = [
+      makeEvent({ tsOffsetMs: 0, event: 'send', from: 'a', to: 'worker', msg_id: 'a1' }),
+      makeEvent({ tsOffsetMs: 1, event: 'send', from: 'a', to: 'worker', msg_id: 'a2' }),
+      makeEvent({ tsOffsetMs: 2, event: 'send', from: 'b', to: 'worker', msg_id: 'b1' }),
+      makeEvent({ tsOffsetMs: 10, event: 'reply', from: 'worker', msg_id: 'a1' }),
+      makeEvent({ tsOffsetMs: 11, event: 'reply', from: 'worker', msg_id: 'a2' }),
+      makeEvent({ tsOffsetMs: 12, event: 'reply', from: 'worker', msg_id: 'b1' }),
+    ]
+    expect(buildAgentOrder(events)[0]).toBe('a')
+  })
+
+  it('falls back to the most active agent when no sender is a coordinator candidate', () => {
+    const events = [
+      makeEvent({ tsOffsetMs: 0, event: 'receive', from: 'a', msg_id: 'x' }),
+      makeEvent({ tsOffsetMs: 1, event: 'receive', from: 'b', msg_id: 'x' }),
+    ]
+    expect(buildAgentOrder(events)[0]).toBe('a')
   })
 })
 

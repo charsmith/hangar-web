@@ -114,4 +114,38 @@ describe('DeleteCharterDialog safety and accessibility', () => {
       commitMessage: 'remove demo charter',
     })
   })
+
+  it('redirects and refreshes after a successful cleanup response', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(preview), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ deletedRuns: true }), { status: 200 }))
+    await openDialog()
+    fireEvent.click(await screen.findByRole('button', { name: /confirm delete/i }))
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/charters'))
+    expect(router.refresh).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('uses the legacy charterFile field and hides the empty exclusive-agent section', async () => {
+    const legacyPreview = { ...preview, charter: undefined, charterFile: { repo: 'hangar', path: 'charters/legacy.yml' }, exclusiveAgents: [] }
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(legacyPreview), { status: 200 }))
+    await openDialog()
+    expect(await screen.findByText('charters/legacy.yml')).toBeInTheDocument()
+    expect(screen.queryByText(/exclusive agents/i)).not.toBeInTheDocument()
+  })
+
+  it('allows deselecting an exclusive agent and disables confirmation for a blank message', async () => {
+    await openDialog()
+    const checkbox = await screen.findByRole('checkbox', { name: /exclusive/i })
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    const message = screen.getByRole('textbox', { name: /commit message/i })
+    fireEvent.change(message, { target: { value: '   ' } })
+    expect(screen.getByRole('button', { name: /confirm delete/i })).toBeDisabled()
+  })
+
+  it('uses a generic preview error when the fetch rejects with a non-Error value', async () => {
+    vi.mocked(fetch).mockRejectedValueOnce('network failed')
+    await openDialog()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/failed to load deletion preview/i)
+  })
 })

@@ -340,4 +340,41 @@ describe('safe source-qualified cleanup planning and execution', () => {
     expect(fs.existsSync(path.join(hangar, 'charters/duplicate.yaml'))).toBe(false)
     expect(fs.existsSync(path.join(runs, 'duplicate'))).toBe(false)
   })
+
+  it('rejects malformed cleanup options before reading or mutating targets', async () => {
+    const { executeCleanup } = await cleanup()
+    const invalid = [
+      null,
+      {},
+      { deleteAgents: 'not-array', commitMessage: 'safe' },
+      { deleteAgents: [], commitMessage: '' },
+      { deleteAgents: [], commitMessage: 'x'.repeat(501) },
+    ]
+    for (const options of invalid) expect(() => executeCleanup('duplicate', options as never)).toThrow(/invalid cleanup request/i)
+    expect(fs.existsSync(path.join(runs, 'duplicate'))).toBe(true)
+  })
+
+  it('fails closed when the selected repository is not configured or the charter target is missing', async () => {
+    delete process.env.HANGAR_DIR
+    delete process.env.PI_AGENTS_REPO_DIR
+    const { executeCleanup } = await cleanup()
+    expect(() => executeCleanup('duplicate', { deleteAgents: [], commitMessage: 'safe' })).toThrow(/not writable|not found/i)
+
+    process.env.HANGAR_DIR = hangar
+    process.env.PI_AGENTS_REPO_DIR = piAgents
+    fs.rmSync(path.join(hangar, 'charters/duplicate.yaml'))
+    fs.rmSync(path.join(piAgents, 'charters/duplicate.yaml'))
+    expect(() => executeCleanup('duplicate', { deleteAgents: [], commitMessage: 'safe' })).toThrow(/not found|missing/i)
+  })
+
+  it('rejects a run-artifact symlink or file instead of recursively deleting outside data', async () => {
+    const outside = path.join(root, 'outside-runs')
+    fs.mkdirSync(outside)
+    fs.rmSync(path.join(runs, 'duplicate'), { recursive: true, force: true })
+    fs.symlinkSync(outside, path.join(runs, 'duplicate'))
+    const { executeCleanup } = await cleanup()
+    const result = executeCleanup('duplicate', { deleteAgents: [], commitMessage: 'safe' }) as Record<string, unknown>
+    expect(result).toMatchObject({ success: false, deletedRuns: false, partial: true })
+    expect(fs.existsSync(outside)).toBe(true)
+  })
 })

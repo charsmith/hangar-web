@@ -732,3 +732,87 @@ describe('getAgentSession', () => {
     expect(result?.entryCount).toBe(1)
   })
 })
+
+describe('session cost aggregation edge cases', () => {
+  it('deduplicates member references and ignores malformed or non-positive usage records', async () => {
+    const sessionDir = path.join(root, 'session')
+    fs.mkdirSync(sessionDir)
+    fs.writeFileSync(path.join(sessionDir, 'worker.jsonl'), [
+      JSON.stringify({ type: 'message', message: { usage: { cost: { total: 2.5 } } } }),
+      JSON.stringify({ type: 'message', message: { usage: { cost: { total: -1 } } } }),
+      JSON.stringify({ type: 'message', message: { usage: { cost: { total: 'bad' } } } }),
+      '{bad json',
+      JSON.stringify({ type: 'other', message: { usage: { cost: { total: 10 } } } }),
+    ].join('\n'))
+    fs.writeFileSync(path.join(sessionDir, 'empty.jsonl'), '')
+    const { getMemberSessionCosts, aggregateSessionCosts } = await sessions()
+    const manifest = { members: [
+      { cname: 'worker', agent: 'worker-agent', role: 'specialist', session_file: 'worker.jsonl' },
+      { cname: 'worker', agent: 'worker-agent', role: 'specialist', session_file: 'worker.jsonl' },
+      { cname: 'empty', agent: 'empty-agent', role: 'specialist', session_file: 'empty.jsonl' },
+      { cname: 'unsafe', agent: 'unsafe-agent', role: 'specialist', session_file: '../outside.jsonl' },
+      { cname: 'nul', agent: 'nul-agent', role: 'specialist', session_file: 'bad\0.jsonl' },
+    ] }
+    expect(getMemberSessionCosts(manifest, sessionDir)).toEqual(new Map([['worker', 2.5], ['empty', 0]]))
+    expect(aggregateSessionCosts(manifest, sessionDir)).toBe(2.5)
+  })
+
+  it('returns undefined aggregate cost when no member has a readable usable cost', async () => {
+    const { getMemberSessionCosts, aggregateSessionCosts } = await sessions()
+    const manifest = { members: [{ cname: 'missing', agent: 'missing-agent', role: 'specialist', session_file: 'missing.jsonl' }] }
+    expect(getMemberSessionCosts(manifest, root)).toEqual(new Map())
+    expect(aggregateSessionCosts(manifest, root)).toBeUndefined()
+  })
+
+  it('parses unsupported roles and malformed content into safe empty message fields', async () => {
+    const file = path.join(root, 'unsupported.jsonl')
+    fs.writeFileSync(file, [
+      JSON.stringify({ type: 'message', role: 'system', content: 'hidden', timestamp: 'bad' }),
+      JSON.stringify({ type: 'message', role: 'user', content: [{ type: 'image', url: 'x' }], timestamp: 'bad' }),
+      JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'toolCall', id: 1, name: 'bad' }, { type: 'thinking', thinking: 2 }], timestamp: 'bad' }),
+      JSON.stringify({ type: 'custom_message', content: 2, display: false, timestamp: 4 }),
+      JSON.stringify({ type: 'toolResult', content: [{ text: 'ok' }], timestamp: 'bad' }),
+    ].join('\n'))
+    const { parseSessionFile } = await sessions()
+    const result = parseSessionFile(file) as { messages: Array<Record<string, unknown>> }
+    expect(result.messages.map((item) => item.role)).toEqual(['user', 'assistant', 'toolResult'])
+    expect(result.messages[0]?.content).toEqual([])
+    expect(result.messages[1]?.content).toEqual([])
+    expect(result.messages[2]?.timestamp).toBeNaN()
+  })
+
+  it('parses nested and flat message formats with every supported content block', async () => {
+    const file = path.join(root, 'all-blocks.jsonl')
+    fs.writeFileSync(file, [
+      JSON.stringify({ id: 'u', type: 'message', message: { role: 'user', content: 'flat text', timestamp: 1 } }),
+      JSON.stringify({ id: 'a', parentId: 'u', type: 'message', message: { role: 'assistant', model: 'model', stopReason: 'done', content: [
+        { type: 'text', text: 'answer' }, { type: 'thinking', thinking: 'thought' }, { type: 'toolCall', id: 'tool-1', name: 'read', arguments: { path: '/tmp' } }, { type: 'toolCall', id: 'tool-2', name: 'write', arguments: [] },
+      ], timestamp: 2 } }),
+      JSON.stringify({ id: 'c', parentId: 'a', type: 'custom_message', customType: 'event', content: 'custom', display: true, details: { ok: true }, timestamp: '2026-01-01' }),
+      JSON.stringify({ id: 't', parentId: 'c', type: 'toolResult', toolCallId: 'tool-1', toolName: 'read', content: [{ text: 'one' }, { text: 2 }], isError: false, timestamp: 3 }),
+    ].join('\n'))
+    const { parseSessionFile } = await sessions()
+    const result = parseSessionFile(file) as { messages: Array<Record<string, unknown>> }
+    expect(result.messages.map((item) => item.role)).toEqual(['user', 'assistant', 'custom', 'toolResult'])
+    expect(result.messages[0]?.content).toBe('flat text')
+    expect(result.messages[1]?.model).toBe('model')
+    expect(result.messages[1]?.content).toHaveLength(4)
+    expect(result.messages[2]?.details).toEqual({ ok: true })
+    expect(result.messages[3]?.content).toEqual([{ text: 'one' }])
+  })
+
+  it('rejects unsafe session paths and symlink references for direct and fallback locations', async () => {
+    const target = path.join(root, 'target.jsonl')
+    fs.writeFileSync(target, '')
+    const link = path.join(root, 'link.jsonl')
+    fs.symlinkSync(target, link)
+    process.env.PI_SESSIONS_DIR = path.join(root, 'pi')
+    fs.mkdirSync(path.join(root, 'pi', 'slug'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'pi', 'slug', 'safe.jsonl'), '')
+    const { resolveSessionFilePath } = await sessions()
+    expect(resolveSessionFilePath(link)).toBeNull()
+    expect(resolveSessionFilePath('/home/.config/pi/sessions/slug/../bad.jsonl')).toBeNull()
+    expect(resolveSessionFilePath('/home/.config/pi/sessions/slug//bad.jsonl')).toBeNull()
+    expect(resolveSessionFilePath('/home/.config/pi/sessions/slug/safe.jsonl')).toContain('/pi/slug/safe.jsonl')
+  })
+})
