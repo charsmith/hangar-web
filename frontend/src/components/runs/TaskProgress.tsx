@@ -5,7 +5,6 @@ import { computeETA } from '@/lib/utils/etaCalc'
 import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import { computeInterpolatedPercent, getPredictedMs } from '@/lib/utils/interpolatedProgress'
 import type { TaskSubtask, StepStats, AssigneeStats } from '@/lib/types/task'
-import type { DisplayStatus, RunDurationBreakdown } from '@/lib/types/run'
 import { normalizeStepLabel } from '@/lib/utils/normalizeStepLabel'
 import { isValidTimestamp } from '@/lib/utils/runTiming'
 
@@ -19,8 +18,6 @@ export interface TaskProgressProps {
   runMedianMs?: number | null
   /** Whether the owning run is currently eligible for live ETA/progress behavior. */
   showLiveEta?: boolean
-  durationBreakdown?: RunDurationBreakdown
-  status?: DisplayStatus
 }
 
 function computeElapsed(startedAt: string): string {
@@ -67,9 +64,8 @@ function formatDuration(ms: number): string {
   return `${s}s`
 }
 
-export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs, showLiveEta = true, durationBreakdown, status }: TaskProgressProps) {
-  const liveStatus = status === undefined || status === 'starting' || status === 'running'
-  const liveEnabled = showLiveEta && liveStatus && isValidTimestamp(runStarted)
+export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runMedianMs, showLiveEta = true }: TaskProgressProps) {
+  const liveEnabled = showLiveEta && isValidTimestamp(runStarted)
   const subtasks = [...tasks].sort((a, b) =>
     a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' })
   )
@@ -79,7 +75,7 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
   const staticPct = totalLogical > 0 ? (doneLogical / totalLogical) * 100 : 0
 
   const eta = liveEnabled
-    ? computeETA({ subtasks, stepStats, assigneeStats, runMedianMs, runStarted, durationBreakdown })
+    ? computeETA({ subtasks, stepStats, assigneeStats, runMedianMs, runStarted })
     : { medianTotalMs: 0, paceMultiplier: 1, remainingMs: 0, hasData: false }
 
   // Derive the currently-running subtask from chains
@@ -171,11 +167,9 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
                 {liveEnabled && subtask.status === 'running' && subtask.started_at && (() => {
                   const startMs = Date.parse(subtask.started_at)
                   if (isNaN(startMs)) return null
-                  const pMs = getPredictedMs(subtask.step, stepStats, assigneeStats, subtask.assignee)
+                  const pMs = getPredictedMs(subtask.step, stepStats)
                   if (pMs === null) return null
-                  const ratio = durationBreakdown && typeof durationBreakdown.wallClockMs === 'number' && typeof durationBreakdown.processingMs === 'number' && Number.isFinite(durationBreakdown.wallClockMs) && Number.isFinite(durationBreakdown.processingMs) && durationBreakdown.wallClockMs > 0 && durationBreakdown.processingMs >= 0 && durationBreakdown.processingMs <= durationBreakdown.wallClockMs ? durationBreakdown.processingMs / durationBreakdown.wallClockMs : undefined
-                  const elapsed = Date.now() - startMs
-                  const fraction = Math.min(Math.max(0, elapsed * (ratio ?? 1)) / pMs, 0.99)
+                  const fraction = Math.min((Date.now() - startMs) / pMs, 0.99)
                   return (
                     <div
                       className="absolute inset-0 bg-blue-500/10 pointer-events-none"
@@ -236,7 +230,7 @@ export function TaskProgress({ tasks, stepStats, assigneeStats, runStarted, runM
           {eta.remainingMs > 0 ? (
             <>
               <span className="text-[oklch(0.80_0.010_250)]">
-                ~{Math.ceil(eta.remainingMs / 60_000)}m active remaining
+                ~{Math.ceil(eta.remainingMs / 60_000)}m remaining
               </span>{' '}
               <span>(pace: {eta.paceMultiplier.toFixed(1)}×)</span>
             </>

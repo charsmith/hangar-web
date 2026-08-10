@@ -7,7 +7,7 @@ import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
-import { truncate, shortRunId, durationDescriptionId } from '@/lib/utils'
+import { truncate, shortRunId } from '@/lib/utils'
 import { RunProgressBar } from '@/components/runs/RunProgressBar'
 
 export function RecentRunsTable() {
@@ -89,12 +89,7 @@ export function RecentRunsTable() {
                         done={run.taskProgress.done}
                         total={run.taskProgress.total}
                         charter={run.charter}
-                        isRunning={run.status === 'starting' || run.status === 'running'}
-                        status={run.status}
-                        runStarted={run.started}
-                        tasks={run.taskProgress.subtasks}
-                        runningStep={run.taskProgress.runningStep}
-                        durationBreakdown={run.durationBreakdown}
+                        isRunning={run.status === 'running'}
                       />
                     )}
                   </td>
@@ -114,12 +109,7 @@ export function RecentRunsTable() {
                     )}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <DurationDisplay
-                      durationMs={run.durationMs}
-                      breakdown={run.durationBreakdown}
-                      descriptionId={durationDescriptionId(run.charter, run.run_id)}
-                      estimateLabel={run.durationBreakdown?.wallClockQuality === 'heuristic' ? 'Snapshot estimate' : undefined}
-                    />
+                    <DurationDisplay durationMs={run.durationMs} />
                   </td>
                   <td className="px-4 py-3 text-right text-xs text-[oklch(0.58_0.010_250)]">
                     <LiveRelativeTime ts={run.lastActivityAt} />

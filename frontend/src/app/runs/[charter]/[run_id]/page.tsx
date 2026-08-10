@@ -24,7 +24,7 @@ import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
-import { formatTokens, durationDescriptionId } from '@/lib/utils'
+import { formatTokens } from '@/lib/utils'
 import { buildRetryChains, logicalStatus } from '@/lib/utils/retryChains'
 import { computeETA } from '@/lib/utils/etaCalc'
 import { LiveDurationDisplay } from '@/components/ui/LiveDurationDisplay'
@@ -69,11 +69,10 @@ function OverviewTab({ run, tasksState, stepStatsState, showLiveEta }: OverviewT
   if (showLiveEta && tasksState.data && stepStatsState.data) {
     const result = computeETA({
       subtasks: tasksState.data.subtasks,
-      stepStats: stepStatsState.data.stepStats ?? {},
-      assigneeStats: stepStatsState.data.assigneeStats ?? {},
+      stepStats: stepStatsState.data.stepStats,
+      assigneeStats: stepStatsState.data.assigneeStats,
       runMedianMs: stepStatsState.data.runMedianMs,
       runStarted: run.started,
-      durationBreakdown: run.durationBreakdown,
     })
     etaRemainingMs = result.hasData ? result.remainingMs : null
   }
@@ -103,17 +102,8 @@ function OverviewTab({ run, tasksState, stepStatsState, showLiveEta }: OverviewT
           {
             label: 'Duration',
             value: showLiveEta
-              ? <LiveDurationDisplay
-                  startedAt={run.started}
-                  remainingMs={etaRemainingMs}
-                  breakdown={run.durationBreakdown}
-                  descriptionId={durationDescriptionId(run.charter, run.run_id)}
-                />
-              : <DurationDisplay
-                  durationMs={run.durationMs}
-                  breakdown={run.durationBreakdown}
-                  descriptionId={durationDescriptionId(run.charter, run.run_id)}
-                />,
+              ? <LiveDurationDisplay startedAt={run.started} remainingMs={etaRemainingMs} />
+              : <DurationDisplay durationMs={run.durationMs} />,
           },
           {
             label: 'Cost',
@@ -250,7 +240,7 @@ function MembersTab({ run }: { run: TeamRunDetail }) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-[oklch(0.25_0.010_250)]">
-            {['Agent', 'CName', 'Role', 'Model', 'Turns', 'Cost', 'Member/model elapsed'].map((h) => (
+            {['Agent', 'CName', 'Role', 'Model', 'Turns', 'Cost', 'Active time'].map((h) => (
               <th
                 key={h}
                 className="text-left px-4 py-3 text-xs font-medium text-[oklch(0.58_0.010_250)] uppercase tracking-wider"
@@ -791,8 +781,6 @@ function RunDetailPageInner({ params }: PageProps) {
                   assigneeStats={stepStatsState.data.assigneeStats}
                   runStarted={run?.started ?? ''}
                   runMedianMs={stepStatsState.data.runMedianMs}
-                  durationBreakdown={run?.durationBreakdown}
-                  status={run?.status}
                   showLiveEta={
                     !!run &&
                     (run.status === 'starting' || run.status === 'running') &&

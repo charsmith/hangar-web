@@ -101,19 +101,4 @@ describe('CharterDetailPage recent run costs', () => {
     expect(await screen.findByText('$1.25')).toBeInTheDocument()
     expect(screen.getByText('$2.75')).toBeInTheDocument()
   })
-
-  it('uses snapshot estimate wording for active charter history rows instead of ticking live wording', async () => {
-    const active = summary('active-duration', 'running', 'unknown', null)
-    active.completed = null
-    active.durationMs = 60_000
-    active.durationBreakdown = {
-      wallClockMs: 60_000, processingMs: 30_000, idleMs: 30_000,
-      wallClockQuality: 'heuristic', processingQuality: 'heuristic', idleQuality: 'heuristic',
-      wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger',
-    }
-    charterData = charterWithRuns([active])
-    await renderPage()
-    expect(await screen.findByText(/Snapshot estimate/i)).toBeInTheDocument()
-    expect(screen.queryByText(/Live estimate/i)).not.toBeInTheDocument()
-  })
 })

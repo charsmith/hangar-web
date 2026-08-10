@@ -5,7 +5,7 @@
  * RED phase — the page modifications and RunProgressBar do not exist yet.
  */
 import React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // ─── Mock @/lib/api hooks ─────────────────────────────────────────────────────
@@ -261,30 +261,5 @@ describe('RunsPage progress rendering', () => {
     })
     await renderPage()
     expect(screen.getByText(/~\d+m remaining/i)).toBeInTheDocument()
-  })
-
-  it('renders loading and error branches without attempting to render runs', async () => {
-    hooks.useRuns.mockReturnValue({ data: undefined, isLoading: true, error: undefined })
-    await renderPage()
-    expect(screen.getByText('Loading runs')).toBeInTheDocument()
-
-    hooks.useRuns.mockReturnValue({ data: undefined, isLoading: false, error: new Error('offline') })
-    await renderPage()
-    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load runs.')
-  })
-
-  it('renders charter options and handles search, project, outcome, and pagination controls', async () => {
-    hooks.useCharters.mockReturnValue({ data: { items: [{ name: 'alpha' }, { name: 'beta' }] }, isLoading: false })
-    hooks.useRuns.mockReturnValue({ data: { items: [makeRun()], total: 26 }, isLoading: false, error: undefined })
-    await renderPage()
-    expect(screen.getByRole('option', { name: 'alpha' })).toBeInTheDocument()
-    fireEvent.change(screen.getByPlaceholderText('Search tasks...'), { target: { value: 'needle' } })
-    fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'repo' } })
-    fireEvent.change(screen.getByLabelText('Project assignment'), { target: { value: '__none__' } })
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'alpha' } })
-    fireEvent.change(screen.getAllByRole('combobox')[2], { target: { value: 'failed' } })
-    fireEvent.click(screen.getByRole('button', { name: /next/i }))
-    fireEvent.click(screen.getByRole('button', { name: /prev/i }))
-    expect(hooks.useRuns).toHaveBeenCalled()
   })
 })

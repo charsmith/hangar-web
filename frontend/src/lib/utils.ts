@@ -38,11 +38,6 @@ export function shortRunId(runId: string): string {
   return runId.slice(0, 8)
 }
 
-/** Stable, collision-resistant DOM id for a run's accessible duration description. */
-export function durationDescriptionId(charter: string, runId: string): string {
-  return `duration-${encodeURIComponent(charter)}-${encodeURIComponent(runId)}`
-}
-
 /** Format token counts (e.g. 1234 → "1.2k") */
 export function formatTokens(n: number): string {
   if (n < 1000) return String(n)

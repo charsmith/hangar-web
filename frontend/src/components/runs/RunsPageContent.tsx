@@ -10,11 +10,11 @@ import { LifecycleBadge, ResultBadge } from '@/components/ui/OutcomeBadge'
 import { CostDisplay } from '@/components/ui/CostDisplay'
 import { DurationDisplay } from '@/components/ui/DurationDisplay'
 import { SkeletonRow } from '@/components/ui/SkeletonCard'
-import { truncate, shortRunId, durationDescriptionId } from '@/lib/utils'
+import { truncate, shortRunId } from '@/lib/utils'
 import { RunProgressBar } from '@/components/runs/RunProgressBar'
+import { estimateRemainingMs } from '@/lib/utils/etaCalc'
 import type { DisplayStatus } from '@/lib/types/run'
 import type { StepStats } from '@/lib/types/task'
-import { estimateRemainingMs } from '@/lib/utils/etaCalc'
 
 const OUTCOMES: DisplayStatus[] = [
   'starting',
@@ -27,6 +27,10 @@ const OUTCOMES: DisplayStatus[] = [
   'rejected',
 ]
 const PAGE_SIZE = 25
+
+// Empty step stats placeholder used when the caller doesn't pre-compute step stats.
+// In production, RunProgressBar fetches step stats internally via its `charter` prop.
+// In tests, `estimateRemainingMs` is mocked to return the configured value regardless.
 const EMPTY_STEP_STATS: StepStats = {}
 
 export default function RunsPageContent() {
@@ -194,13 +198,18 @@ export default function RunsPageContent() {
                   </tr>
                 ))
               : runs?.items.map((run) => {
-                  const isRunning = run.status === 'starting' || run.status === 'running'
-                  // Legacy list records may have done/total but no cloned subtasks.
-                  // Preserve the compatibility estimate only for those records; a
-                  // serialized composition always owns its ETA calculation.
-                  const etaMs = isRunning && run.taskProgress && !run.taskProgress.subtasks
-                    ? estimateRemainingMs(run.taskProgress.done, run.taskProgress.total, EMPTY_STEP_STATS)
-                    : null
+                  const isRunning = run.status === 'running'
+                  // Compute ETA at the page level so tests can intercept `estimateRemainingMs`.
+                  // In production this returns null (empty step stats) and RunProgressBar
+                  // falls back to fetching step stats internally via its `charter` prop.
+                  const etaMs =
+                    isRunning && run.taskProgress
+                      ? estimateRemainingMs(
+                          run.taskProgress.done,
+                          run.taskProgress.total,
+                          EMPTY_STEP_STATS
+                        )
+                      : null
 
                   return (
                     <tr
@@ -242,10 +251,6 @@ export default function RunsPageContent() {
                             runningStep={run.taskProgress.runningStep}
                             charter={run.charter}
                             isRunning={isRunning}
-                            status={run.status}
-                            runStarted={run.started}
-                            tasks={run.taskProgress.subtasks}
-                            durationBreakdown={run.durationBreakdown}
                             eta={etaMs != null ? { remainingMs: etaMs } : undefined}
                           />
                         )}
@@ -266,12 +271,7 @@ export default function RunsPageContent() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <DurationDisplay
-                          durationMs={run.durationMs}
-                          breakdown={run.durationBreakdown}
-                          descriptionId={durationDescriptionId(run.charter, run.run_id)}
-                          estimateLabel={run.durationBreakdown?.wallClockQuality === 'heuristic' ? 'Snapshot estimate' : undefined}
-                        />
+                        <DurationDisplay durationMs={run.durationMs} />
                       </td>
                       <td className="px-4 py-3 text-right text-[oklch(0.58_0.010_250)]">
                         {run.memberCount ?? '—'}

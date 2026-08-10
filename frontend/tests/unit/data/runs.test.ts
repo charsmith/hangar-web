@@ -306,29 +306,7 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-ledger-1')
     expect(item).toBeDefined()
-    expect(item?.taskProgress).toEqual(expect.objectContaining({
-      done: 1,
-      total: 2,
-      subtasks: [
-        expect.objectContaining({ id: '1', status: 'done' }),
-        expect.objectContaining({ id: '2', status: 'pending' }),
-      ],
-    }))
-  })
-
-  it('taskProgress clones subtasks for list consumers without exposing mutable ledger state', async () => {
-    writeManifest(root, 'charter-a', 'run-cloned-ledger', {
-      charter: 'charter-a', kind: 'team', run_id: 'run-cloned-ledger', task: 'clone', workDir: '/tmp', started: new Date().toISOString(), team_state: 'running', members: [],
-    })
-    writeLedger(makeRunDir('charter-a', 'run-cloned-ledger'), {
-      schema_version: 1, task: 'clone', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'pending' }],
-    })
-    const { listRunsPage, getRunTaskLedger } = await data()
-    const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
-    const item = result.items.find((run) => run.run_id === 'run-cloned-ledger')
-    const subtasks = (item?.taskProgress as { subtasks?: unknown[] })?.subtasks
-    expect(subtasks).toEqual([expect.objectContaining({ id: 'one', status: 'pending' })])
-    expect(subtasks).not.toBe((getRunTaskLedger('charter-a', 'run-cloned-ledger') as { subtasks: unknown[] }).subtasks)
+    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
   })
 
   it('taskProgress is omitted from listRunsPage items when no task-ledger.json file exists', async () => {
@@ -391,7 +369,7 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-retry')
     // failed+done retry = 1 logical chain, done = 1
-    expect(item?.taskProgress).toEqual(expect.objectContaining({ done: 1, total: 1, subtasks: expect.any(Array) }))
+    expect(item?.taskProgress).toEqual({ done: 1, total: 1 })
   })
 
   it('taskProgress.total equals number of logical chains (not raw subtask count)', async () => {
@@ -421,7 +399,7 @@ describe('listRunsPage taskProgress enrichment', () => {
     const result = listRunsPage({ page: 1, page_size: 100 }) as { items: Record<string, unknown>[] }
     const item = result.items.find((r) => r.run_id === 'run-chains')
     // 4 raw subtasks, but only 2 logical chains
-    expect(item?.taskProgress).toEqual(expect.objectContaining({ done: 1, total: 2, subtasks: expect.any(Array) }))
+    expect(item?.taskProgress).toEqual({ done: 1, total: 2 })
   })
 
   it('taskProgress is omitted when task-ledger.json has unknown schema_version', async () => {
@@ -977,189 +955,5 @@ describe('selected dashboard run windows', () => {
     expect(days).toHaveLength(7)
     expect(days.every((day) => typeof day.date === 'string' && typeof day.total === 'number')).toBe(true)
     expect((stats.costByDay as Array<Record<string, unknown>>).every((day) => typeof day.cost === 'number')).toBe(true)
-  })
-})
-
-// Job-duration decomposition contract: these tests intentionally exercise the
-// data boundary rather than the pure arithmetic helper. They remain RED until
-// summaries materialize durationBreakdown.
-describe('run duration decomposition in summaries and details', () => {
-  function writeLedger(charter: string, runId: string, subtasks: unknown[]): void {
-    const session = path.join(root, charter, runId, 'session')
-    fs.mkdirSync(session, { recursive: true })
-    fs.writeFileSync(path.join(session, 'task-ledger.json'), JSON.stringify({ task: 'duration task', subtasks }))
-  }
-
-  function durationManifest(charter: string, runId: string, overrides: Record<string, unknown> = {}) {
-    return {
-      charter,
-      kind: 'team',
-      run_id: runId,
-      task: 'duration task',
-      workDir: '/tmp',
-      started: '2026-07-11T10:00:00.000Z',
-      completed: '2026-07-11T10:10:00.000Z',
-      outcome: 'success',
-      team_state: 'completed',
-      members: [],
-      ...overrides,
-    }
-  }
-
-  function record(value: unknown): Record<string, any> {
-    return value as Record<string, any>
-  }
-
-  it('materializes the same complete exact-wall breakdown in list summaries and detail', async () => {
-    writeManifest(root, 'duration', 'exact', durationManifest('duration', 'exact'))
-    const { listRunsPage, getRun } = await data()
-    const summary = listRunsPage({ charter: 'duration', page: 1, page_size: 20 }).items[0] as any
-    const detail = record(getRun('duration', 'exact'))
-    expect(summary.durationBreakdown).toEqual({
-      wallClockMs: 600_000, processingMs: null, idleMs: null,
-      wallClockQuality: 'exact', processingQuality: 'unavailable', idleQuality: 'unavailable',
-      wallClockSource: 'manifest', processingSource: 'none', idleSource: 'none',
-    })
-    expect(summary.durationMs).toBe(600_000)
-    expect(detail.durationBreakdown).toEqual(summary.durationBreakdown)
-    expect(detail.durationMs).toBe(summary.durationMs)
-  })
-
-  it('derives heuristic task processing and idle while preserving durationMs as a wall alias', async () => {
-    writeManifest(root, 'duration', 'ledger', durationManifest('duration', 'ledger'))
-    writeLedger('duration', 'ledger', [
-      { id: 'one', step: 'one', assignee: 'a', status: 'done', started_at: '2026-07-11T10:01:00.000Z', completed_at: '2026-07-11T10:04:00.000Z' },
-      { id: 'two', step: 'two', assignee: 'b', status: 'failed', started_at: '2026-07-11T10:03:00.000Z', completed_at: '2026-07-11T10:06:00.000Z' },
-    ])
-    const { getRun } = await data()
-    expect(record(getRun('duration', 'ledger'))).toMatchObject({
-      durationMs: 600_000,
-      durationBreakdown: expect.objectContaining({ processingMs: 300_000, idleMs: 300_000, processingQuality: 'heuristic', processingSource: 'task-ledger', idleQuality: 'heuristic' }),
-    })
-  })
-
-  it.each(['starting', 'running', 'suspended'] as const)('emits a numeric live wall alias for active %s runs', async (status) => {
-    writeManifest(root, 'duration-active', status, durationManifest('duration-active', status, { completed: null, outcome: null, team_state: status }))
-    const { getRun } = await data()
-    const run = record(getRun('duration-active', status))
-    expect(run.durationMs).toEqual(expect.any(Number))
-    expect(run.durationBreakdown).toEqual(expect.objectContaining({ wallClockQuality: 'heuristic', wallClockSource: 'manifest' }))
-    expect(run.durationMs).toBe(run.durationBreakdown.wallClockMs)
-  })
-
-  it.each(['failed', 'killed', 'partial', 'rejected'] as const)('does not estimate terminal %s without completion', async (status) => {
-    writeManifest(root, 'duration-terminal', status, durationManifest('duration-terminal', status, { completed: null, outcome: status === 'rejected' ? 'rejected' : status === 'partial' ? 'partial' : 'error', team_state: status === 'partial' || status === 'rejected' ? undefined : status }))
-    const { getRun } = await data()
-    const run = record(getRun('duration-terminal', status))
-    expect(run.durationMs).toBeUndefined()
-    expect(run.durationBreakdown).toEqual(expect.objectContaining({ wallClockMs: null, wallClockQuality: 'unavailable' }))
-  })
-
-  it('keeps processing intervals useful without wall boundaries and leaves idle null', async () => {
-    writeManifest(root, 'duration-invalid', 'intervals', durationManifest('duration-invalid', 'intervals', { started: 'not-a-date', completed: null, team_state: 'running', outcome: null }))
-    writeLedger('duration-invalid', 'intervals', [{ id: 'one', step: 'one', assignee: 'a', status: 'done', started_at: '2026-07-11T10:01:00.000Z', completed_at: '2026-07-11T10:04:00.000Z' }])
-    const { getRun } = await data()
-    expect(record(getRun('duration-invalid', 'intervals')).durationBreakdown).toEqual(expect.objectContaining({ wallClockMs: null, processingMs: 180_000, idleMs: null }))
-  })
-
-  it('includes retries and failed attempts, excludes skipped/pending/open running, and unions duplicates', async () => {
-    writeManifest(root, 'duration-ledger', 'statuses', durationManifest('duration-ledger', 'statuses'))
-    writeLedger('duration-ledger', 'statuses', [
-      { id: 'done', step: 'done', assignee: 'a', status: 'done', started_at: '2026-07-11T10:01:00.000Z', completed_at: '2026-07-11T10:02:00.000Z' },
-      { id: 'failed', step: 'failed', assignee: 'a', status: 'failed', started_at: '2026-07-11T10:03:00.000Z', completed_at: '2026-07-11T10:04:00.000Z' },
-      { id: 'retry', step: 'retry', assignee: 'a', status: 'done', retry_of: 'failed', started_at: '2026-07-11T10:04:00.000Z', completed_at: '2026-07-11T10:05:00.000Z' },
-      { id: 'duplicate', step: 'duplicate', assignee: 'a', status: 'done', started_at: '2026-07-11T10:03:00.000Z', completed_at: '2026-07-11T10:04:00.000Z' },
-      { id: 'skipped', step: 'skipped', assignee: 'a', status: 'skipped', started_at: '2026-07-11T10:05:00.000Z', completed_at: '2026-07-11T10:06:00.000Z' },
-      { id: 'pending', step: 'pending', assignee: 'a', status: 'pending', started_at: '2026-07-11T10:06:00.000Z', completed_at: '2026-07-11T10:07:00.000Z' },
-      { id: 'open', step: 'open', assignee: 'a', status: 'running', started_at: '2026-07-11T10:07:00.000Z' },
-    ])
-    const { getRun } = await data()
-    expect(record(getRun('duration-ledger', 'statuses')).durationBreakdown.processingMs).toBe(180_000)
-  })
-
-  it('falls back to deduplicated per-agent usage before members and accepts nested/legacy elapsed fields', async () => {
-    writeManifest(root, 'duration-usage', 'fallback', durationManifest('duration-usage', 'fallback', { usage: { total_cost: 1, per_agent: [
-      { cname: 'writer', agent: 'writer-old', usage: { elapsedMs: 100_000 } }, { cname: 'writer', agent: 'writer-old', elapsedMs: 70_000 }, { agent: 'reviewer', elapsedMs: 50_000 }, { agent: '', elapsedMs: 999_000 },
-    ] }, members: [{ agent: 'writer', cname: 'writer', role: 'specialist', usage: { turns: 1, input: 1, output: 1, cost: 1, elapsedMs: 900_000 } }] }))
-    const { getRun } = await data()
-    expect(record(getRun('duration-usage', 'fallback')).durationBreakdown).toEqual(expect.objectContaining({ processingMs: 150_000, processingQuality: 'heuristic', processingSource: 'member-usage', idleMs: 450_000 }))
-  })
-
-  it('falls back to member elapsed values when per-agent values are all invalid and preserves zero', async () => {
-    writeManifest(root, 'duration-usage', 'members', durationManifest('duration-usage', 'members', {
-      usage: { total_cost: 1, per_agent: [{ agent: 'bad', elapsedMs: Number.NaN }, { agent: 'negative', elapsedMs: -1 }] },
-      members: [
-        { agent: 'zero', cname: '', role: 'specialist', usage: { turns: 1, input: 1, output: 1, cost: 1, elapsedMs: 0 } },
-        { agent: 'valid', cname: 'valid', role: 'specialist', usage: { turns: 1, input: 1, output: 1, cost: 1, elapsedMs: 120_000 } },
-      ],
-    }))
-    const { getRun } = await data()
-    expect(record(getRun('duration-usage', 'members')).durationBreakdown).toEqual(expect.objectContaining({ processingMs: 120_000, processingSource: 'member-usage' }))
-  })
-
-  it('uses member usage as an active-run fallback when no completed task interval exists', async () => {
-    writeManifest(root, 'duration-usage', 'active', durationManifest('duration-usage', 'active', {
-      completed: null, outcome: null, team_state: 'running',
-      usage: { total_cost: 1, per_agent: [{ cname: 'writer', usage: { elapsedMs: 120_000 } }] },
-    }))
-    const { getRun } = await data()
-    expect(record(getRun('duration-usage', 'active')).durationBreakdown).toEqual(expect.objectContaining({ processingMs: 120_000, processingSource: 'member-usage' }))
-  })
-
-  it('does not combine member usage with any valid task interval', async () => {
-    writeManifest(root, 'duration-precedence', 'task-wins', durationManifest('duration-precedence', 'task-wins', { usage: { total_cost: 1, per_agent: [{ agent: 'a', elapsedMs: 500_000 }] } }))
-    writeLedger('duration-precedence', 'task-wins', [{ id: 'task', step: 'task', assignee: 'a', status: 'done', started_at: '2026-07-11T10:01:00.000Z', completed_at: '2026-07-11T10:02:00.000Z' }])
-    const { getRun } = await data()
-    expect(record(getRun('duration-precedence', 'task-wins')).durationBreakdown).toEqual(expect.objectContaining({ processingMs: 60_000, processingSource: 'task-ledger' }))
-  })
-
-  it('reads task-ledger once while building progress and duration and never reads communication JSONL', async () => {
-    writeManifest(root, 'duration-cache', 'one-read', durationManifest('duration-cache', 'one-read'))
-    writeLedger('duration-cache', 'one-read', [{ id: 'task', step: 'task', assignee: 'a', status: 'done', started_at: '2026-07-11T10:01:00.000Z', completed_at: '2026-07-11T10:02:00.000Z' }])
-    const spy = vi.spyOn(fs, 'readFileSync')
-    const { listRunsPage } = await data()
-    const item = listRunsPage({ charter: 'duration-cache', page: 1, page_size: 20 }).items[0] as any
-    const ledgerReads = spy.mock.calls.filter(([file]) => String(file).endsWith('task-ledger.json'))
-    const jsonlReads = spy.mock.calls.filter(([file]) => String(file).endsWith('.jsonl'))
-    expect(item.taskProgress).toEqual(expect.objectContaining({ done: 1 }))
-    expect(item.durationBreakdown.processingMs).toBe(60_000)
-    expect(ledgerReads).toHaveLength(1)
-    expect(jsonlReads).toHaveLength(0)
-  })
-})
-
-// Branch coverage for strict ledger timing metadata and safe fallbacks.
-describe('task ledger timing metadata normalization', () => {
-  function writeRawLedger(charter: string, runId: string, value: unknown): void {
-    const session = path.join(root, charter, runId, 'session')
-    fs.mkdirSync(session, { recursive: true })
-    fs.writeFileSync(path.join(session, 'task-ledger.json'), JSON.stringify(value))
-  }
-
-  it('retains valid V1 timing metadata and provenance fields', async () => {
-    writeManifest(root, 'metadata', 'valid', { charter: 'metadata', kind: 'team', run_id: 'valid', task: 'valid', started: '2026-01-01T00:00:00Z', team_state: 'running', members: [] })
-    writeRawLedger('metadata', 'valid', { schema_version: 1, task: 'valid', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'done', wallDurationMs: 100, activeDurationMs: 50, durationSource: 'member-usage' }] })
-    const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('metadata', 'valid')?.subtasks[0]).toMatchObject({ wallDurationMs: 100, activeDurationMs: 50, durationSource: 'member-usage' })
-  })
-
-  it('rejects invalid V1 timing metadata safely through the legacy normalizer', async () => {
-    writeRawLedger('metadata', 'invalid', { schema_version: 1, task: 'invalid', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner', status: 'done', wallDurationMs: 'bad', activeDurationMs: -1, durationSource: 'unknown-source' }] })
-    const { getRunTaskLedger } = await data()
-    const ledger = getRunTaskLedger('metadata', 'invalid')
-    expect(ledger?.subtasks[0]).toMatchObject({ id: 'one', status: 'done' })
-    expect(ledger?.subtasks[0].wallDurationMs).toBeUndefined()
-    expect(ledger?.subtasks[0].activeDurationMs).toBe(-1)
-    expect(ledger?.subtasks[0].durationSource).toBeUndefined()
-  })
-
-  it('normalizes bare-array ledgers and refuses primitive or unknown-schema payloads', async () => {
-    writeRawLedger('metadata', 'array', [{ id: 'one', name: 'plan', agent: 'planner', status: 'done' }])
-    writeRawLedger('metadata', 'primitive', 42)
-    writeRawLedger('metadata', 'future', { schema_version: 99, task: 'future', subtasks: [] })
-    const { getRunTaskLedger } = await data()
-    expect(getRunTaskLedger('metadata', 'array')).toMatchObject({ task: '', subtasks: [{ id: 'one', step: 'plan', assignee: 'planner' }] })
-    expect(getRunTaskLedger('metadata', 'primitive')).toBeNull()
-    expect(getRunTaskLedger('metadata', 'future')).toBeNull()
   })
 })

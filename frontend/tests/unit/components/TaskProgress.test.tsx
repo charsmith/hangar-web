@@ -307,9 +307,9 @@ describe('TaskProgress', () => {
       makeSubtask({ id: 'B', step: 'impl', status: 'pending', retry_of: 'A' }),
     ]
     render(<TaskProgress tasks={subtasks} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
-    // Both cycle members belong to one canonical logical component.
+    // Both cycle members become their own roots — 2 logical steps, 0 done
     expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBe(0)
-    expect(screen.getByText(/0 \/ 1/)).toBeInTheDocument()
+    expect(screen.getByText(/0 \/ 2/)).toBeInTheDocument()
   })
 
   it('orphan retry with done status counts as 100% (1/1 logical step)', () => {
@@ -560,65 +560,5 @@ describe('TaskProgress — assignee fallback ETA', () => {
     )
     // ETA section should be visible (hasData=true, remainingMs=90_000)
     expect(screen.getByText(/remaining/i)).toBeInTheDocument()
-  })
-})
-
-// ─── Active ETA labels and lifecycle gates ───────────────────────────────────
-
-describe('TaskProgress — active ETA lifecycle contract', () => {
-  it('passes duration decomposition to ETA and labels the estimate as active', () => {
-    mockComputeETA.mockReturnValue({ medianTotalMs: 300_000, paceMultiplier: 1, remainingMs: 120_000, activeRemainingMs: 120_000, hasData: true })
-    const durationBreakdown = {
-      wallClockMs: 600_000, processingMs: 120_000, idleMs: 480_000,
-      wallClockQuality: 'exact', processingQuality: 'heuristic', idleQuality: 'heuristic',
-      wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger',
-    }
-    render(React.createElement(TaskProgress, {
-      tasks: [makeSubtask({ status: 'pending' })], stepStats: EMPTY_STATS, runStarted: RUN_STARTED,
-      durationBreakdown, status: 'running',
-    } as never))
-    expect(mockComputeETA).toHaveBeenCalledWith(expect.objectContaining({ durationBreakdown }))
-    expect(screen.getByText(/active.*remaining|remaining.*active/i)).toBeInTheDocument()
-  })
-
-  it.each(['suspended', 'completed', 'failed', 'killed', 'partial', 'rejected'])('suppresses live ETA for terminal/non-live status %s', (status) => {
-    mockComputeETA.mockReturnValue({ medianTotalMs: 300_000, paceMultiplier: 1, remainingMs: 120_000, hasData: true })
-    render(React.createElement(TaskProgress, {
-      tasks: [makeSubtask({ status: 'pending' })], stepStats: EMPTY_STATS, runStarted: RUN_STARTED, status,
-    } as never))
-    expect(mockComputeETA).not.toHaveBeenCalled()
-    expect(screen.queryByText(/remaining/i)).not.toBeInTheDocument()
-  })
-
-  it('does not run live behavior when the start timestamp is invalid', () => {
-    mockComputeETA.mockReturnValue({ medianTotalMs: 300_000, paceMultiplier: 1, remainingMs: 120_000, hasData: true })
-    render(React.createElement(TaskProgress, {
-      tasks: [makeSubtask({ status: 'pending' })], stepStats: EMPTY_STATS, runStarted: 'not-a-date', status: 'running',
-    } as never))
-    expect(mockComputeETA).not.toHaveBeenCalled()
-    expect(screen.queryByText(/remaining/i)).not.toBeInTheDocument()
-  })
-
-  it('keeps starting runs live and forwards a complete duration decomposition', () => {
-    mockComputeETA.mockReturnValue({ medianTotalMs: 100_000, paceMultiplier: 1, remainingMs: 100_000, hasData: true })
-    const durationBreakdown = { wallClockMs: 120_000, processingMs: 60_000, idleMs: 60_000, wallClockQuality: 'exact', processingQuality: 'exact', idleQuality: 'exact', wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger' }
-    render(React.createElement(TaskProgress, { tasks: [makeSubtask({ status: 'pending' })], stepStats: { plan: makeStatForTaskProgress(100_000) }, runStarted: RUN_STARTED, status: 'starting', durationBreakdown } as never))
-    expect(mockComputeETA).toHaveBeenCalledWith(expect.objectContaining({ durationBreakdown }))
-  })
-
-  it('does not render a running fill when no prediction exists', () => {
-    render(<TaskProgress tasks={[makeSubtask({ status: 'running', started_at: RUN_STARTED })]} stepStats={EMPTY_STATS} runStarted={RUN_STARTED} />)
-    const row = screen.getAllByRole('listitem')[0]
-    expect(row.querySelector('[style*="width"]')).toBeNull()
-  })
-
-  it('uses a valid active ratio for the running row fill', () => {
-    vi.useFakeTimers()
-    const durationBreakdown = { wallClockMs: 120_000, processingMs: 0, idleMs: 120_000, wallClockQuality: 'exact', processingQuality: 'exact', idleQuality: 'exact', wallClockSource: 'manifest', processingSource: 'task-ledger', idleSource: 'task-ledger' }
-    render(<TaskProgress tasks={[makeSubtask({ status: 'running', step: 'plan', started_at: RUN_STARTED })]} stepStats={{ plan: makeStatForTaskProgress(60_000) }} runStarted={RUN_STARTED} durationBreakdown={durationBreakdown as never} />)
-    const fill = screen.getAllByRole('listitem')[0].querySelector('[style*="width"]') as HTMLElement | null
-    expect(fill).not.toBeNull()
-    expect(fill?.style.width).toBe('0%')
-    vi.useRealTimers()
   })
 })

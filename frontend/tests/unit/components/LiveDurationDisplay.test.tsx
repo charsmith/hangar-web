@@ -96,40 +96,4 @@ describe('LiveDurationDisplay', () => {
 
     expect(clearIntervalSpy).toHaveBeenCalled()
   })
-
-  it('renders live wall time together with API processing and idle estimates', () => {
-    const startedAt = new Date(Date.now() - 65_000).toISOString()
-    render(<LiveDurationDisplay startedAt={startedAt} breakdown={{
-      wallClockMs: 60_000,
-      processingMs: 20_000,
-      idleMs: 40_000,
-      wallClockQuality: 'heuristic',
-      processingQuality: 'heuristic',
-      idleQuality: 'heuristic',
-      wallClockSource: 'manifest',
-      processingSource: 'task-ledger',
-      idleSource: 'task-ledger',
-    }} />)
-    expect(screen.getByText(/Live estimate/i)).toBeInTheDocument()
-    expect(screen.getByText(/Active processing: 20s \(estimated\)/i)).toBeInTheDocument()
-    expect(screen.getByText(/Idle: 40s \(estimated\)/i)).toBeInTheDocument()
-  })
-
-  it('keeps unavailable processing and idle explicit while retaining ETA and accessible description', () => {
-    const startedAt = new Date(Date.now() - 10_000).toISOString()
-    render(<LiveDurationDisplay
-      startedAt={startedAt}
-      remainingMs={120_000}
-      descriptionId="live-duration-c-r"
-      breakdown={{
-        wallClockMs: 10_000, processingMs: null, idleMs: null,
-        wallClockQuality: 'heuristic', processingQuality: 'unavailable', idleQuality: 'unavailable',
-        wallClockSource: 'manifest', processingSource: 'none', idleSource: 'none',
-      }}
-    />)
-    expect(screen.getByText(/~2m left/i)).toBeInTheDocument()
-    expect(screen.getAllByText(/unavailable/i)).toHaveLength(2)
-    expect(screen.getByLabelText('Run duration breakdown')).toHaveAttribute('id', 'live-duration-c-r')
-    expect(document.body.textContent).not.toMatch(/NaN|Infinity|Invalid Date/)
-  })
 })

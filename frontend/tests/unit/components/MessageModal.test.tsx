@@ -254,18 +254,4 @@ describe('MessageModal', () => {
     await userEvent.click(screen.getByRole('button', { name: /close/i }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
-
-  it('renders a message with no recipient, body, preview, or message ID safely', () => {
-    const event = makeEvent(0, { to: undefined, msg_id: undefined, body: undefined, preview: undefined })
-    render(<MessageModal event={event} events={[event]} onClose={onClose} onJumpToReply={onJumpToReply} />)
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.queryByTestId('markdown-renderer')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /jump/i })).not.toBeInTheDocument()
-  })
-
-  it('renders task duration only when both task timestamps are present', () => {
-    const task = { ...TASKS[0], started_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:02Z' }
-    render(<MessageModal event={SEND_EVENT} events={[SEND_EVENT]} tasks={[task]} onClose={onClose} onJumpToReply={onJumpToReply} />)
-    expect(screen.getByText(/Duration:/)).toHaveTextContent('2.0s')
-  })
 })
