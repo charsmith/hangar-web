@@ -7,7 +7,7 @@ import { normalizeStepLabel } from '../utils/normalizeStepLabel'
 import { getValidStartedTimestamp, isValidTimestamp } from '../utils/runTiming'
 import { computeTaskProgress } from '../utils/retryChains'
 import { getMemberSessionCosts } from './sessions'
-import { deriveRunDurationBreakdown, type DurationIntervalInput } from '../utils/durationBreakdown'
+import { resolveActualRunTiming } from '../utils/runTiming'
 import { buildDashboardDateBuckets, getDashboardWindowBounds } from '../utils/dashboardWindow'
 import type {
   ChainRunStep,
@@ -30,7 +30,6 @@ import type {
   TaskProgress,
   TeamState,
   DashboardWindow,
-  RunDurationBreakdown,
 } from '../types/run'
 
 const TEAM_STATES = new Set<TeamState>([
@@ -348,50 +347,8 @@ function resolveProject(manifest: RunManifest, runDir: string): string | undefin
 function normalizedCost(manifest: RunManifest): number | null {
   return manifest.kind === 'chain' ? manifest.cost : (manifest.usage?.total_cost ?? null)
 }
-function validElapsed(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-/** Per-agent elapsed is a fallback estimate only; never read session JSONL here. */
-function reportedMemberProcessingMs(manifest: RunManifest): number | undefined {
-  if (manifest.kind !== 'team') return undefined
-  const perAgent = manifest.usage?.per_agent ?? []
-  const perAgentValues = new Map<string, number>()
-  for (const entry of perAgent) {
-    const cname = typeof entry.cname === 'string' ? entry.cname.trim() : ''
-    const agent = typeof entry.agent === 'string' ? entry.agent.trim() : ''
-    const identity = cname || agent
-    if (!identity) continue
-    const nested = entry.usage?.elapsedMs
-    const legacy = entry.elapsedMs
-    const value = validElapsed(nested) ? nested : validElapsed(legacy) ? legacy : undefined
-    if (value !== undefined) perAgentValues.set(identity, Math.max(perAgentValues.get(identity) ?? 0, value))
-  }
-  if (perAgentValues.size > 0) return [...perAgentValues.values()].reduce((sum, value) => sum + value, 0)
-
-  const memberValues = new Map<string, number>()
-  for (const member of manifest.members ?? []) {
-    const identity = (typeof member.cname === 'string' ? member.cname.trim() : '') ||
-      (typeof member.agent === 'string' ? member.agent.trim() : '')
-    const value = member.usage?.elapsedMs
-    if (identity && validElapsed(value)) memberValues.set(identity, Math.max(memberValues.get(identity) ?? 0, value))
-  }
-  return memberValues.size > 0 ? [...memberValues.values()].reduce((sum, value) => sum + value, 0) : undefined
-}
-
-function taskProcessingIntervals(ledger: TaskLedger | null): DurationIntervalInput[] {
-  if (!ledger) return []
-  return ledger.subtasks.flatMap((subtask) => {
-    // Completed attempts (including failed attempts and retries) are evidence.
-    // Open running, pending, and skipped entries are not completed processing spans.
-    if (subtask.status !== 'done' && subtask.status !== 'failed' && subtask.status !== 'running') return []
-    if (!isValidTimestamp(subtask.started_at) || !isValidTimestamp(subtask.completed_at)) return []
-    return [{ startedAt: subtask.started_at, completedAt: subtask.completed_at }]
-  })
-}
-
-function toSummary(manifest: RunManifest, runDir: string, collectionRunId = manifest.run_id, nowMs = Date.now()): RunSummary {
-  const status = resolveDisplayStatus(manifest, runDir, nowMs)
+function toSummary(manifest: RunManifest, runDir: string, collectionRunId = manifest.run_id): RunSummary {
+  const status = resolveDisplayStatus(manifest, runDir)
   const completed = manifest.completed
   const needsObservedCost = status === 'starting' || status === 'running' || status === 'failed' || status === 'killed'
   const observedCost = needsObservedCost ? observedTeamCost(manifest, runDir) : undefined
@@ -401,6 +358,7 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
       : status === 'failed' || status === 'killed'
         ? observedCost ?? normalizedCost(manifest)
         : normalizedCost(manifest)
+  const timing = resolveActualRunTiming(manifest.started, completed)
   const activityMs = latestActivity(runDir)
   const lastActivityAt = activityMs > 0 ? new Date(activityMs).toISOString() : manifest.started
 
@@ -413,15 +371,6 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
     if (progress.total > 0) taskProgress = progress
   }
 
-  const processingIntervals = taskProcessingIntervals(ledger)
-  const durationBreakdown: RunDurationBreakdown = deriveRunDurationBreakdown({
-    status,
-    started: manifest.started,
-    completed,
-    nowMs,
-    processingIntervals,
-    reportedProcessingMs: processingIntervals.length === 0 ? reportedMemberProcessingMs(manifest) : undefined,
-  })
   const project = resolveProject(manifest, runDir)
   const result: RunSummary = {
     charter: manifest.charter,
@@ -437,8 +386,7 @@ function toSummary(manifest: RunManifest, runDir: string, collectionRunId = mani
     result: resolveRunResult(manifest.outcome, status),
     cost,
     ...(isActiveStatus(status) && observedCost !== undefined ? { liveCost: observedCost } : {}),
-    durationBreakdown,
-    ...(durationBreakdown.wallClockMs !== null ? { durationMs: durationBreakdown.wallClockMs } : {}),
+    ...(timing.durationMs !== null ? { durationMs: timing.durationMs } : {}),
     memberCount: manifest.kind === 'team' ? manifest.members?.length : manifest.steps.length,
     ...(project !== undefined ? { project, targetDir: project } : {}),
   }

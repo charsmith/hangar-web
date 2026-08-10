@@ -62,15 +62,6 @@ describe('typed SWR API polling contracts', () => {
     expect(useSWR.mock.calls.at(-1)?.[0]).toContain('page=3&page_size=100')
   })
 
-  it('passes duration breakdown fields through the typed run hooks and tolerates legacy items', async () => {
-    const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
-    api.useRuns()
-    const fetcher = useSWR.mock.calls.at(-1)?.[1] as (url: string) => Promise<unknown>
-    const payload = { items: [{ run_id: 'new', durationMs: 600_000, durationBreakdown: { wallClockMs: 600_000, processingMs: null, idleMs: null, wallClockQuality: 'exact', processingQuality: 'unavailable', idleQuality: 'unavailable', wallClockSource: 'manifest', processingSource: 'none', idleSource: 'none' } }, { run_id: 'old', durationMs: 1000 }], total: 2, page: 1, page_size: 50 }
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } }))
-    await expect(fetcher('/api/v0/runs')).resolves.toEqual(payload)
-  })
-
   it('preserves every run filter in the stable SWR key without installing a collection polling timer', async () => {
     const api = (await import('@/lib/api')) as Record<string, (...args: unknown[]) => unknown>
     api.useRuns({ page: 2, page_size: 25, charter: 'c', search: 'needle', status: 'running' })
