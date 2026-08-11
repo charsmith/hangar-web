@@ -1,18 +1,22 @@
-import { getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession, csrfValid, sameOrigin, requestUrlFromParams, runnerRequest, authorization, projectCharterBuilderRequest, safeError, mapRunnerStatus } from '@/lib/runtime/charterBuilder'
+import { canBootstrapDevOperatorSession, getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession, csrfValid, sameOrigin, requestUrlFromParams, runnerRequest, authorization, projectCharterBuilderRequest, safeError, mapRunnerStatus } from '@/lib/runtime/charterBuilder'
 
 interface RouteContext { params: Promise<{ id: string }> }
 
 async function handle(request: Request, context: RouteContext, method: 'GET' | 'DELETE'): Promise<Response> {
   const config = getRuntimeConfig()
   if (config.state === 'disabled' || config.state === 'unconfigured') return safeError(403)
-  if (!hasValidOperatorSession(request, config)) return safeError(401)
+  const bootstrapEligible = canBootstrapDevOperatorSession(request, config)
+  const hasSession = hasValidOperatorSession(request, config)
+  if (!hasSession && !bootstrapEligible) return safeError(401)
   const originOkay = sameOrigin(request, config, method === 'DELETE')
   if (!originOkay) return safeError(403)
   if (method === 'DELETE' && !csrfValid(request)) return safeError(401)
   const { id } = await context.params
   const url = requestUrlFromParams(config, id)
   if (!url) return safeError(400)
-  const capability = await getCharterBuilderCapability(request)
+  const capability = bootstrapEligible
+    ? await getCharterBuilderCapability(request, { requireSession: false, allowExplicitDevBootstrap: true })
+    : await getCharterBuilderCapability(request)
   if (!capability.available) return safeError(capability.state === 'unavailable' ? 503 : 403)
   try {
     const result = await runnerRequest(config, url, { method, headers: { Authorization: authorization(config) } })

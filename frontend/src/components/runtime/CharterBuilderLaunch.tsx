@@ -7,6 +7,13 @@ import type { RuntimeCapabilityState, RuntimeRequestState } from '@/lib/types/ru
 const terminalStates = new Set<RuntimeRequestState>(['succeeded', 'failed', 'killed'])
 const activeStates = new Set<RuntimeRequestState>(['queued', 'running'])
 
+function terminalMessage(state: RuntimeRequestState): string {
+  if (state === 'succeeded') return 'Team process completed; requested charter artifact result is unavailable.'
+  if (state === 'failed') return 'Team process failed; requested charter artifact result is unavailable.'
+  if (state === 'killed') return 'Team process was killed; requested charter artifact result is unavailable.'
+  return `Request status: ${state}`
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number') {
     const status = (error as { status: number }).status
@@ -116,7 +123,7 @@ export function CharterBuilderLaunch({ capabilityAvailable }: CharterBuilderLaun
       </div>
       {launchPending ? <div data-testid="charter-builder-launch-pending" aria-busy="true" role="status" className="space-y-2"><div data-testid="charter-builder-launch-skeleton" className="h-8 animate-pulse rounded bg-[oklch(0.22_0.01_250)]" /><span>Launching charter-builder…</span></div> : null}
       {polling ? <div data-testid="charter-builder-status-polling" aria-busy="true" role="status" className="space-y-2"><div data-testid="charter-builder-status-skeleton" className="h-8 animate-pulse rounded bg-[oklch(0.22_0.01_250)]" /><span>{requestId}: {status ? `status ${status}` : 'waiting for status'}{cancelAcknowledged ? ' Cancellation requested.' : ''}</span></div> : null}
-      {!launchPending && !polling ? <div role="status" aria-live="polite">{requestId && status ? `Request ${requestId}: ${status}` : requestId ? `Request ${requestId}: waiting for status` : 'Ready to launch a charter-builder task.'}{cancelAcknowledged ? ' Cancellation requested.' : ''}</div> : null}
+      {!launchPending && !polling ? <div role="status" aria-live="polite">{requestId && status ? terminalStates.has(status) ? `Request ${requestId}: ${status}. ${terminalMessage(status)}` : `Request ${requestId}: ${status}` : requestId ? `Request ${requestId}: waiting for status` : 'Ready to launch a charter-builder task.'}{cancelAcknowledged ? ' Cancellation requested.' : ''}</div> : null}
       {visibleError ? <p role="alert" className="text-sm text-red-300">{visibleError}</p> : null}
     </section>
   )

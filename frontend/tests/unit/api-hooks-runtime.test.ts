@@ -84,6 +84,22 @@ describe('charter-builder client hooks and same-origin helpers', () => {
     expect(swr).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/requests/request_1', expect.any(Function), expect.objectContaining({ refreshInterval: 2000 }))
   })
 
+  it('fetches request status with the runtime bootstrap marker and same-origin credentials', async () => {
+    const { useCharterBuilderRequest } = await hooks()
+    renderHook(() => useCharterBuilderRequest('request_1'))
+    const fetcher = swr.mock.calls[0][1] as (url: string) => Promise<unknown>
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ request_id: 'request_1', charter: 'charter-builder', state: 'running', runner_ready: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await fetcher('/api/v0/runtime/charter-builder/requests/request_1')
+
+    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/requests/request_1', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE },
+    })
+  })
+
   it('launches with exact JSON payload, Idempotency-Key, CSRF, credentials, and same-origin URL', async () => {
     Object.defineProperty(document, 'cookie', { configurable: true, value: 'hangar_runtime_csrf=csrf-token' })
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ request_id: 'request_1' }), { status: 202 }))
@@ -93,13 +109,18 @@ describe('charter-builder client hooks and same-origin helpers', () => {
     expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/runs', expect.objectContaining({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ task: 'build it' }), headers: { 'content-type': 'application/json', 'x-csrf-token': 'csrf-token', 'idempotency-key': 'launch_1234', [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE } }))
   })
 
-  it('cancels with DELETE and no body using same-origin credentials and CSRF', async () => {
+  it('cancels with DELETE, runtime bootstrap marker, CSRF, same-origin credentials, and no body', async () => {
     Object.defineProperty(document, 'cookie', { configurable: true, value: 'hangar_runtime_csrf=csrf-token' })
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ request_id: 'request_1', state: 'cancellation_requested' }), { status: 202 }))
     vi.stubGlobal('fetch', fetch)
     const { cancelCharterBuilder } = await hooks()
     await cancelCharterBuilder('request_1')
-    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/requests/request_1', expect.objectContaining({ method: 'DELETE', credentials: 'same-origin', body: undefined, headers: { 'x-csrf-token': 'csrf-token' } }))
+    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/requests/request_1', expect.objectContaining({
+      method: 'DELETE',
+      credentials: 'same-origin',
+      body: undefined,
+      headers: { 'x-csrf-token': 'csrf-token', [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE },
+    }))
   })
 
   it('decodes a URL-encoded CSRF cookie before sending the header', async () => {

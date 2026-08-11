@@ -216,7 +216,7 @@ export function useCharterBuilderCapability(config?: SWRConfiguration<RuntimeCap
 export function useCharterBuilderRequest(requestId: string | null, config?: SWRConfiguration<CharterBuilderRequest>) {
   const key = requestId && RUNTIME_ID.test(requestId) ? `/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}` : null
   const refreshInterval = requestId ? (config?.refreshInterval ?? 2000) : 0
-  return useSWR<CharterBuilderRequest>(key, (url: string) => runtimeRequest<CharterBuilderRequest>(url, { method: 'GET' }), { ...config, refreshInterval, revalidateOnFocus: Boolean(refreshInterval), revalidateOnReconnect: Boolean(refreshInterval) })
+  return useSWR<CharterBuilderRequest>(key, (url: string) => runtimeRequest<CharterBuilderRequest>(url, { method: 'GET', headers: { [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE } }), { ...config, refreshInterval, revalidateOnFocus: Boolean(refreshInterval), revalidateOnReconnect: Boolean(refreshInterval) })
 }
 
 export async function launchCharterBuilder(task: string, idempotencyKey: string): Promise<CharterBuilderRequest> {
@@ -225,7 +225,7 @@ export async function launchCharterBuilder(task: string, idempotencyKey: string)
 
 export async function cancelCharterBuilder(requestId: string): Promise<CharterBuilderRequest> {
   if (!RUNTIME_ID.test(requestId)) throw new ApiError(400, 'Invalid request ID')
-  return runtimeRequest<CharterBuilderRequest>(`/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', headers: { 'x-csrf-token': runtimeCsrf() }, body: undefined })
+  return runtimeRequest<CharterBuilderRequest>(`/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', headers: { 'x-csrf-token': runtimeCsrf(), [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE }, body: undefined })
 }
 
 export function useModelStats(window?: DashboardWindow, config?: SWRConfiguration<ModelStats>): ReturnType<typeof useSWR<ModelStats>>

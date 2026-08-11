@@ -74,9 +74,20 @@ async function launch(body: unknown, options: { csrf?: string; auth?: boolean; o
   Object.assign(h, options.extraHeaders)
   return POST(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/runs`, { method: 'POST', headers: h, body: typeof body === 'string' ? body : JSON.stringify(body) }))
 }
-async function status(id: string, method: 'GET' | 'DELETE' = 'GET', options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string } = {}) {
+async function status(id: string, method: 'GET' | 'DELETE' = 'GET', options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string; bootstrap?: boolean; noCsrf?: boolean } = {}) {
   const mod = await import('@/app/api/v0/runtime/charter-builder/requests/[id]/route')
-  const request = new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/requests/${encodeURIComponent(id)}`, { method, headers: headers(options.csrf, options.auth, options.origin, options.referer, options.sessionValue, options.cookieCsrf) })
+  const requestHeaders = headers(options.csrf, options.auth, options.origin, options.referer, options.sessionValue, options.cookieCsrf)
+  if (options.bootstrap) {
+    requestHeaders[RUNTIME_BOOTSTRAP_HEADER] = RUNTIME_BOOTSTRAP_VALUE
+    requestHeaders.referer ??= `${ORIGIN}/`
+    requestHeaders['sec-fetch-site'] = 'same-origin'
+    requestHeaders['sec-fetch-mode'] = 'cors'
+  }
+  if (options.noCsrf) {
+    delete requestHeaders.cookie
+    delete requestHeaders['x-csrf-token']
+  }
+  const request = new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/requests/${encodeURIComponent(id)}`, { method, headers: requestHeaders })
   const handler = method === 'GET' ? mod.GET : mod.DELETE
   return handler(request, { params: Promise.resolve({ id }) })
 }
@@ -325,6 +336,41 @@ describe('charter-builder status and cancellation routes', () => {
     expect(response.status).toBe(200); expect(await response.json()).toEqual(dto)
     configure(); const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
     expect((await status('request_1', 'GET', { auth: false })).status).toBe(401); expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('allows an eligible local-dev bootstrap status GET without an operator cookie', async () => {
+    configureDevBootstrap()
+    mockProbeAnd(new Response(JSON.stringify({ ...dto, state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+
+    const response = await status('request_1', 'GET', { auth: false, bootstrap: true })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ...dto, state: 'running' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(globalThis.fetch).mock.calls[1][0]).toBe(`${RUNNER}/v1/charter-builder/requests/request_1`)
+  })
+
+  it('allows an eligible local-dev bootstrap cancellation without an operator cookie when Origin and CSRF match exactly', async () => {
+    configureDevBootstrap()
+    mockProbeAnd(new Response(JSON.stringify({ ...dto, state: 'cancellation_requested' }), { status: 202, headers: { 'content-type': 'application/json' } }))
+
+    const response = await status('request_1', 'DELETE', { auth: false, bootstrap: true, origin: ORIGIN, csrf: 'csrf-value', cookieCsrf: 'csrf-value' })
+
+    expect(response.status).toBe(202)
+    expect(await response.json()).toEqual({ ...dto, state: 'cancellation_requested' })
+    expect(vi.mocked(globalThis.fetch).mock.calls[1][1]).toMatchObject({ method: 'DELETE', headers: { Authorization: `Bearer ${TOKEN}` } })
+    expect(vi.mocked(globalThis.fetch).mock.calls[1][1]).not.toHaveProperty('body')
+  })
+
+  it('allows an eligible local-dev bootstrap status GET without operator or CSRF cookies and headers', async () => {
+    configureDevBootstrap()
+    mockProbeAnd(new Response(JSON.stringify({ ...dto, state: 'running' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+
+    const response = await status('request_1', 'GET', { auth: false, bootstrap: true, noCsrf: true })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ...dto, state: 'running' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2)
   })
 
   it('maps malformed successful DELETE DTOs to a generic contract error', async () => {

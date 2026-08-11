@@ -126,6 +126,20 @@ describe('CharterBuilderLaunch accessible runtime controls', () => {
     expect(state.request).toHaveBeenCalledWith('request_1', expect.objectContaining({ refreshInterval: 0 }))
   })
 
+  it.each([
+    ['succeeded', 'Team process completed; requested charter artifact result is unavailable.'],
+    ['failed', 'Team process failed; requested charter artifact result is unavailable.'],
+    ['killed', 'Team process was killed; requested charter artifact result is unavailable.'],
+  ] as const)('describes terminal %s as unavailable artifact result without claiming charter creation', async (terminal, copy) => {
+    state.request.mockReturnValue({ data: { ...queued, state: terminal }, error: undefined, isLoading: false })
+    const Launch = await component(); render(<Launch capabilityAvailable />)
+    await userEvent.type(screen.getByRole('textbox', { name: /task/i }), 'Build')
+    fireEvent.click(screen.getByRole('button', { name: /launch/i }))
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(copy))
+    expect(screen.getByRole('status')).not.toHaveTextContent(/charter (?:artifact )?(?:created|available|successfully)/i)
+  })
+
   it('continues polling through cancellation_requested while keeping cancellation unavailable', async () => {
     state.request.mockReturnValue({ data: { ...queued, state: 'cancellation_requested' }, error: undefined, isLoading: false })
     const Launch = await component(); render(<Launch capabilityAvailable />)
