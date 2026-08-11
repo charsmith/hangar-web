@@ -538,7 +538,6 @@ describe('strict direct Host capability route boundary regression coverage', () 
   it.each([
     ['internal Host', '10.1.2.3:4000', 'http://10.1.2.3:4000/'],
     ['protocol mismatch', 'localhost:4000', 'https://localhost:4000/'],
-    ['forwarded identity', 'localhost:4000', 'http://localhost:4000/', { 'x-forwarded-host': 'localhost:4000' }],
     ['origin mismatch', 'localhost:4000', 'http://localhost:4000/', { origin: 'https://evil.example' }],
   ] as const)('fails closed for %s without probing', async (_label, host, url, extra = {}) => {
     configureDirectBootstrap()
@@ -547,5 +546,71 @@ describe('strict direct Host capability route boundary regression coverage', () 
     const response = await capability(rawCapabilityRequest(host, `${url}/api/v0/runtime/charter-builder/capability`, extra))
     expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
     expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('Next Docker boundary forwarded-header contract (new cases)', () => {
+  it('probes successfully for exact direct Host, Origin, marker, and matching forwarded host/proto', async () => {
+    configureDevBootstrap()
+    mockProbeAnd()
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, referer: `${ORIGIN}/`, 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: true, state: 'available' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1)
+  })
+
+  it('probes successfully when the narrow Forwarded host/proto pair is the only forwarding metadata', async () => {
+    configureDevBootstrap()
+    mockProbeAnd()
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, forwarded: 'host=localhost:3100;proto=http', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: true, state: 'available' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the direct Request.url protocol rather than a matching-looking forwarded protocol', async () => {
+    configureDevBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(new NextRequest('https://localhost:3100/api/v0/runtime/charter-builder/capability', { headers: { host: 'localhost:3100', origin: ORIGIN, 'x-hangar-runtime-bootstrap': '1', 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' } }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['forwarded host mismatch', { 'x-forwarded-host': 'evil.example:3100' }],
+    ['forwarded proto mismatch', { 'x-forwarded-proto': 'https' }],
+    ['forwarded host/proto conflict', { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', forwarded: 'host=evil.example:3100;proto=https' }],
+    ['empty forwarded value', { 'x-forwarded-proto': '' }],
+    ['comma-separated forwarded value', { 'x-forwarded-host': 'localhost:3100, localhost:3100' }],
+    ['duplicate forwarded parameter', { forwarded: 'host=localhost:3100;proto=http;proto=http' }],
+    ['unsupported forwarded parameter', { forwarded: 'for=127.0.0.1;host=localhost:3100;proto=http' }],
+  ] as const)('does not probe for %s', async (_label, extra) => {
+    configureDevBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', ...extra }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('rejects matching forwarding metadata for bootstrap-disabled dev even with a valid signed session', async () => {
+    configure()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { host: 'localhost:3100', cookie: `hangar_operator_session=${session()}`, 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http' } }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it('keeps operator mode strict even when forwarding values exactly match', async () => {
+    configure()
+    process.env.RUNNER_CONTROL_MODE = 'operator'
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { host: 'localhost:3100', cookie: `hangar_operator_session=${session()}`, 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http' } }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
   })
 })

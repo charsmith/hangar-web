@@ -23,7 +23,7 @@ function configure() {
   Object.assign(process.env, { RUNNER_CONTROL_MODE: 'operator', CHARTER_BUILDER_RUNNER_URL: RUNNER, RUNNER_CONTROL_TOKEN: TOKEN, HANGAR_OPERATOR_SESSION_SECRET: SECRET, HANGAR_PUBLIC_ORIGIN: ORIGIN })
 }
 function request() {
-  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/runs`, { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'idempotency-key': 'launch_1234', 'x-csrf-token': 'csrf', cookie: `hangar_operator_session=${signed}; hangar_runtime_csrf=csrf` }, body: JSON.stringify({ task: 'safe task' }) })
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/runs`, { method: 'POST', headers: { host: 'localhost:3100', origin: ORIGIN, 'content-type': 'application/json', 'idempotency-key': 'launch_1234', 'x-csrf-token': 'csrf', cookie: `hangar_operator_session=${signed}; hangar_runtime_csrf=csrf` }, body: JSON.stringify({ task: 'safe task' }) })
 }
 
 beforeEach(() => { vi.resetModules(); vi.restoreAllMocks(); configure() })

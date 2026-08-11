@@ -23,7 +23,17 @@ export interface RuntimeConfig {
   devOperatorBootstrap: boolean
 }
 
-interface CapabilityOptions { requireSession?: boolean }
+export type RequestProtocol = 'http:' | 'https:'
+
+export interface RequestBoundary {
+  host: string
+  protocol: RequestProtocol
+}
+
+export interface CapabilityOptions {
+  requireSession?: boolean
+  allowExplicitDevBootstrap?: boolean
+}
 
 function env(name: string): string | undefined {
   const value = process.env[name]
@@ -173,6 +183,123 @@ function strictHost(value: string | null): string | null {
   return port === null ? value : `${value.slice(0, value.lastIndexOf(':'))}:${port}`
 }
 
+function canonicalAuthority(value: string): string | null {
+  const validated = strictHost(value)
+  if (!validated) return null
+  try {
+    return new URL(`http://${validated}/`).host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+type ForwardedValues = { host: string; proto: RequestProtocol }
+
+function exactForwardedProtocol(value: string | null): RequestProtocol | null {
+  if (value === 'http') return 'http:'
+  if (value === 'https') return 'https:'
+  return null
+}
+
+function parseForwarded(value: string | null): ForwardedValues | null {
+  if (value === null || value.length === 0 || value.includes(',') || /[\s\x00-\x1f\x7f]/.test(value)) return null
+  const parameters = value.split(';')
+  if (parameters.length !== 2 || parameters.some((parameter) => !parameter || !parameter.includes('='))) return null
+  const result: { host?: string; proto?: RequestProtocol } = {}
+  for (const parameter of parameters) {
+    const separator = parameter.indexOf('=')
+    if (separator <= 0 || separator !== parameter.lastIndexOf('=')) return null
+    const name = parameter.slice(0, separator)
+    const rawValue = parameter.slice(separator + 1)
+    if (name === 'host') {
+      if (result.host !== undefined || !rawValue || rawValue.includes('"')) return null
+      const host = canonicalAuthority(rawValue)
+      if (!host) return null
+      result.host = host
+    } else if (name === 'proto') {
+      if (result.proto !== undefined || !rawValue || rawValue.includes('"')) return null
+      const proto = exactForwardedProtocol(rawValue)
+      if (!proto) return null
+      result.proto = proto
+    } else return null
+  }
+  return result.host !== undefined && result.proto !== undefined ? { host: result.host, proto: result.proto } : null
+}
+
+function requestProtocol(request: Request): RequestProtocol | null {
+  try {
+    const protocol = new URL(request.url).protocol
+    return protocol === 'http:' || protocol === 'https:' ? protocol : null
+  } catch {
+    return null
+  }
+}
+
+function publicOriginAuthority(config: RuntimeConfig, protocol: RequestProtocol): string | null {
+  if (!config.publicOrigin) return null
+  try {
+    const origin = new URL(config.publicOrigin)
+    if (origin.protocol !== protocol) return null
+    return canonicalAuthority(origin.host)
+  } catch {
+    return null
+  }
+}
+
+function forwardingValues(headersValue: { get(name: string): string | null }): { xHost: string | null; xProto: RequestProtocol | null; forwarded: ForwardedValues | null; present: boolean } | null {
+  const has = (name: string): boolean => headersValue.get(name) !== null
+  const xHostRaw = headersValue.get('x-forwarded-host')
+  const xProtoRaw = headersValue.get('x-forwarded-proto')
+  const forwardedRaw = headersValue.get('forwarded')
+  const present = has('x-forwarded-host') || has('x-forwarded-proto') || has('forwarded')
+  if (!present) return { xHost: null, xProto: null, forwarded: null, present: false }
+  const xHost = xHostRaw === null || xHostRaw.length === 0 || xHostRaw.includes(',') ? null : canonicalAuthority(xHostRaw)
+  const xProto = xProtoRaw === null ? null : exactForwardedProtocol(xProtoRaw)
+  if (xHostRaw !== null && !xHost) return null
+  if (xProtoRaw !== null && !xProto) return null
+  const forwarded = forwardedRaw === null ? null : parseForwarded(forwardedRaw)
+  if (forwardedRaw !== null && !forwarded) return null
+  return { xHost, xProto, forwarded, present: true }
+}
+
+export function forwardedHeadersConsistent(request: Request): boolean {
+  const directHost = canonicalAuthority(request.headers.get('host') ?? '')
+  const protocol = requestProtocol(request)
+  if (!directHost || !protocol) return false
+  const values = forwardingValues(request.headers)
+  if (!values) return false
+  if (!values.present) return true
+  const config = getRuntimeConfig()
+  const configuredHost = publicOriginAuthority(config, protocol)
+  if (!configuredHost || directHost !== configuredHost) return false
+  if (values.xHost !== null && values.xHost !== directHost) return false
+  if (values.xProto !== null && values.xProto !== protocol) return false
+  if (values.forwarded !== null && (values.forwarded.host !== directHost || values.forwarded.proto !== protocol)) return false
+  if (values.xHost !== null && values.forwarded !== null && values.xHost !== values.forwarded.host) return false
+  if (values.xProto !== null && values.forwarded !== null && values.xProto !== values.forwarded.proto) return false
+  return true
+}
+
+/**
+ * Derive the protocol used to construct a Server Component's non-authorizing
+ * UI request. headers() does not expose Request.url, so a forwarded protocol
+ * is only accepted as a signal when it is complete, consistent, and matches
+ * the configured public origin.
+ */
+export function requestBoundaryFromHeaders(headersValue: { get(name: string): string | null }): RequestBoundary | null {
+  const host = canonicalAuthority(headersValue.get('host') ?? '')
+  if (!host) return null
+  const values = forwardingValues(headersValue)
+  if (!values || !values.present) return null
+  const protocol = values.xProto ?? values.forwarded?.proto ?? null
+  if (!protocol || (values.xProto !== null && values.forwarded !== null && values.xProto !== values.forwarded.proto)) return null
+  if (values.xHost !== null && values.xHost !== host) return null
+  if (values.forwarded !== null && values.forwarded.host !== host) return null
+  const config = getRuntimeConfig()
+  if (publicOriginAuthority(config, protocol) !== host) return null
+  return { host: headersValue.get('host') as string, protocol }
+}
+
 function actualRequestOrigin(request: Request): string | null {
   try {
     const parsed = new URL(request.url)
@@ -187,9 +314,9 @@ function actualRequestOrigin(request: Request): string | null {
 
 function exactOriginHeader(request: Request, expected: string): boolean {
   const origin = request.headers.get('origin')
-  if (origin && origin !== expected) return false
+  if (origin !== null && origin !== expected) return false
   const referer = request.headers.get('referer')
-  if (referer) {
+  if (referer !== null) {
     try { if (new URL(referer).origin !== expected) return false } catch { return false }
   }
   return true
@@ -198,16 +325,16 @@ function exactOriginHeader(request: Request, expected: string): boolean {
 function configuredLoopbackRequest(request: Request, config: RuntimeConfig): boolean {
   if (!config.publicOrigin || !config.devOperatorBootstrap || config.mode !== 'dev' || config.state !== 'configured') return false
   const actual = actualRequestOrigin(request)
-  return actual === config.publicOrigin
+  return actual === config.publicOrigin && forwardedHeadersConsistent(request)
 }
 
 export function canRenderDevBootstrapNavigation(request: Request, config: RuntimeConfig): boolean {
-  if (hasForwardedIdentityHeaders(request) || !configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
   return request.headers.get('sec-fetch-mode') === 'navigate' && request.headers.get('sec-fetch-dest') === 'document'
 }
 
 export function canBootstrapDevOperatorSession(request: Request, config: RuntimeConfig): boolean {
-  if (hasForwardedIdentityHeaders(request) || !configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
   if (request.headers.get(RUNTIME_BOOTSTRAP_HEADER) !== RUNTIME_BOOTSTRAP_VALUE) return false
   const origin = request.headers.get('origin')
   const referer = request.headers.get('referer')
@@ -275,8 +402,20 @@ export async function getCharterBuilderCapability(request?: Request, options: Ca
   const config = getRuntimeConfig()
   if (config.state === 'disabled') return { available: false, state: 'disabled' }
   if (config.state !== 'configured') return { available: false, state: 'unconfigured' }
-  if (request && hasForwardedIdentityHeaders(request)) return { available: false, state: 'unconfigured' }
-  if (options.requireSession !== false && (!request || (!hasValidOperatorSession(request, config) && !canBootstrapDevOperatorSession(request, config)))) return { available: false, state: 'unconfigured' }
+  if (request) {
+    const boundaryIsValid = actualRequestOrigin(request) === config.publicOrigin
+    if (!boundaryIsValid) return { available: false, state: 'unconfigured' }
+    const forwarded = hasForwardedIdentityHeaders(request)
+    if (forwarded) {
+      if (!options.allowExplicitDevBootstrap || options.requireSession !== false || !canBootstrapDevOperatorSession(request, config)) return { available: false, state: 'unconfigured' }
+    } else if (options.allowExplicitDevBootstrap && options.requireSession === false && !canBootstrapDevOperatorSession(request, config)) {
+      return { available: false, state: 'unconfigured' }
+    } else if (options.requireSession !== false && !hasValidOperatorSession(request, config)) {
+      return { available: false, state: 'unconfigured' }
+    }
+  } else if (options.requireSession !== false) {
+    return { available: false, state: 'unconfigured' }
+  }
   const available = await probe(config)
   return available ? { available: true, state: 'available' } : { available: false, state: 'unavailable' }
 }

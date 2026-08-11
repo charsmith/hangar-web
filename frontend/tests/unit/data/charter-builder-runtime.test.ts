@@ -494,6 +494,144 @@ describe('runtime defensive and browser-boundary edge cases', () => {
   })
 })
 
+describe('shared forwarded-header consistency policy (new boundary contract)', () => {
+  function configureDirectBootstrap() {
+    configure({ HANGAR_PUBLIC_ORIGIN: 'http://localhost:4000', HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+  }
+
+  function directRequest(extra: Record<string, string> = {}, url = 'http://localhost:4000/') {
+    return rawHostRequest('localhost:4000', url, extra)
+  }
+
+  it('accepts exact x-forwarded host and protocol matching direct authority', async () => {
+    configureDirectBootstrap()
+    const { forwardedHeadersConsistent } = await import('@/lib/runtime/charterBuilder')
+    expect(forwardedHeadersConsistent(directRequest({ 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' }))).toBe(true)
+  })
+
+  it('accepts one narrow forwarded host/proto pair matching direct authority', async () => {
+    configureDirectBootstrap()
+    const { forwardedHeadersConsistent } = await import('@/lib/runtime/charterBuilder')
+    expect(forwardedHeadersConsistent(directRequest({ forwarded: 'host=localhost:4000;proto=http' }))).toBe(true)
+  })
+
+  it.each([
+    ['forwarded host mismatch', { forwarded: 'host=evil.example:4000;proto=http' }],
+    ['forwarded proto mismatch', { forwarded: 'host=localhost:4000;proto=https' }],
+    ['x-forwarded host mismatch', { 'x-forwarded-host': 'evil.example:4000' }],
+    ['x-forwarded proto mismatch', { 'x-forwarded-proto': 'https' }],
+    ['x-forwarded host conflict', { 'x-forwarded-host': 'localhost:4000', forwarded: 'host=evil.example:4000;proto=http' }],
+    ['x-forwarded proto conflict', { 'x-forwarded-proto': 'https', forwarded: 'host=localhost:4000;proto=http' }],
+    ['empty forwarding value', { 'x-forwarded-proto': '' }],
+    ['comma-separated forwarding value', { 'x-forwarded-host': 'localhost:4000, localhost:4000' }],
+    ['duplicate forwarded parameter', { forwarded: 'host=localhost:4000;proto=http;proto=http' }],
+    ['unsupported forwarded parameter', { forwarded: 'for=127.0.0.1;host=localhost:4000;proto=http' }],
+    ['quoted forwarded parameter', { forwarded: 'host="localhost:4000";proto=http' }],
+  ] as const)('rejects %s before any capability probe', async (_label, headers) => {
+    configureDirectBootstrap()
+    const { forwardedHeadersConsistent } = await import('@/lib/runtime/charterBuilder')
+    expect(forwardedHeadersConsistent(directRequest(headers))).toBe(false)
+  })
+
+  it('derives a non-authorizing protocol signal from matching Server Component headers', async () => {
+    configureDirectBootstrap()
+    const { requestBoundaryFromHeaders } = await import('@/lib/runtime/charterBuilder')
+    expect(requestBoundaryFromHeaders(new Headers({ host: 'localhost:4000', 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4000' }))).toEqual({ host: 'localhost:4000', protocol: 'http:' })
+  })
+
+  it.each([
+    ['missing protocol signal', { host: 'localhost:4000' }],
+    ['conflicting protocol signal', { host: 'localhost:4000', 'x-forwarded-proto': 'http', forwarded: 'host=localhost:4000;proto=https' }],
+    ['unsafe direct host', { host: 'localhost.evil.example:4000', 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' }],
+    ['empty protocol signal', { host: 'localhost:4000', 'x-forwarded-proto': '' }],
+    ['missing direct host', { 'x-forwarded-proto': 'http' }],
+    ['empty host label', { host: '.localhost:4000', 'x-forwarded-proto': 'http' }],
+    ['invalid host character', { host: 'local_host:4000', 'x-forwarded-proto': 'http' }],
+    ['invalid numeric IPv4 literal', { host: '999.1.1.1:4000', 'x-forwarded-proto': 'http' }],
+    ['malformed bracketed host', { host: '[::1', 'x-forwarded-proto': 'http' }],
+    ['out-of-range port', { host: 'localhost:65536', 'x-forwarded-proto': 'http' }],
+  ] as const)('does not guess a Server Component boundary for %s', async (_label, values) => {
+    configureDirectBootstrap()
+    const { requestBoundaryFromHeaders } = await import('@/lib/runtime/charterBuilder')
+    expect(requestBoundaryFromHeaders(new Headers(values))).toBeNull()
+  })
+
+  it('allows matching forwarded metadata only through explicit local bootstrap options', async () => {
+    configureDirectBootstrap()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } })))
+    const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    const options = { requireSession: false, allowExplicitDevBootstrap: true }
+    expect(await getCharterBuilderCapability(directRequest({ 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' }), options)).toEqual({ available: true, state: 'available' })
+  })
+
+  it('accepts matching x-forwarded and Forwarded protocol sources together', async () => {
+    configureDirectBootstrap()
+    const { forwardedHeadersConsistent, requestBoundaryFromHeaders } = await import('@/lib/runtime/charterBuilder')
+    const headers = new Headers({ host: 'localhost:4000', 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http', forwarded: 'host=localhost:4000;proto=http' })
+    expect(forwardedHeadersConsistent({ url: 'http://localhost:4000/', headers } as Request)).toBe(true)
+    expect(requestBoundaryFromHeaders(headers)).toEqual({ host: 'localhost:4000', protocol: 'http:' })
+  })
+
+  it('rejects a Forwarded header whose host is wrong at the Server Component boundary', async () => {
+    configureDirectBootstrap()
+    const { requestBoundaryFromHeaders } = await import('@/lib/runtime/charterBuilder')
+    expect(requestBoundaryFromHeaders(new Headers({ host: 'localhost:4000', 'x-forwarded-proto': 'http', forwarded: 'host=evil.example:4000;proto=http' }))).toBeNull()
+  })
+
+  it('rejects a valid forwarded signal when its protocol differs from configured public origin', async () => {
+    configureDirectBootstrap()
+    process.env.HANGAR_PUBLIC_ORIGIN = 'https://localhost:4000'
+    const { requestBoundaryFromHeaders } = await import('@/lib/runtime/charterBuilder')
+    expect(requestBoundaryFromHeaders(new Headers({ host: 'localhost:4000', 'x-forwarded-proto': 'http', 'x-forwarded-host': 'localhost:4000' }))).toBeNull()
+  })
+
+  it('fails closed when forwarded consistency has no configured public-origin authority', async () => {
+    configureDirectBootstrap()
+    delete process.env.HANGAR_PUBLIC_ORIGIN
+    const { forwardedHeadersConsistent } = await import('@/lib/runtime/charterBuilder')
+    expect(forwardedHeadersConsistent(directRequest({ 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' }))).toBe(false)
+  })
+
+  it('rejects missing direct authority or unsupported request protocol before parsing forwarding', async () => {
+    configureDirectBootstrap()
+    const { forwardedHeadersConsistent } = await import('@/lib/runtime/charterBuilder')
+    expect(forwardedHeadersConsistent(rawHostRequest(null))).toBe(false)
+    expect(forwardedHeadersConsistent({ url: 'ftp://localhost:4000/', headers: new Headers({ host: 'localhost:4000', 'x-forwarded-proto': 'http' }) } as Request)).toBe(false)
+    expect(forwardedHeadersConsistent({ url: 'not a URL', headers: new Headers({ host: 'localhost:4000', 'x-forwarded-proto': 'http' }) } as Request)).toBe(false)
+  })
+
+  it('requires the explicit bootstrap option to be sessionless and eligible', async () => {
+    configureDirectBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    const matching = directRequest({ 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' })
+    expect(await getCharterBuilderCapability(matching, { allowExplicitDevBootstrap: true, requireSession: true })).toEqual({ available: false, state: 'unconfigured' })
+    expect(await getCharterBuilderCapability(directRequest({ 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http', origin: 'https://evil.example' }), { allowExplicitDevBootstrap: true, requireSession: false })).toEqual({ available: false, state: 'unconfigured' })
+    const ineligible = new Request('http://localhost:4000/', { headers: { host: 'localhost:4000' } })
+    expect(await getCharterBuilderCapability(ineligible, { allowExplicitDevBootstrap: true, requireSession: false })).toEqual({ available: false, state: 'unconfigured' })
+    expect(await getCharterBuilderCapability(undefined, {})).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('fails closed for a malformed configured public origin', async () => {
+    configure({ HANGAR_PUBLIC_ORIGIN: 'not a URL' })
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(getRuntimeConfig().state).toBe('unconfigured')
+  })
+
+  it('rejects unsupported request protocols before local bootstrap eligibility', async () => {
+    configureDirectBootstrap()
+    const { canBootstrapDevOperatorSession, getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(canBootstrapDevOperatorSession(new Request('ftp://localhost:4000/', { headers: { host: 'localhost:4000', 'x-hangar-runtime-bootstrap': '1', origin: 'http://localhost:4000', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' } }), getRuntimeConfig())).toBe(false)
+  })
+
+  it('rejects a session check when the configured secret is absent', async () => {
+    const { hasValidOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    expect(hasValidOperatorSession(new Request('http://localhost:4000/', { headers: { cookie: 'hangar_operator_session=operator.invalid' } }), { state: 'configured', mode: 'operator', runnerUrl: RUNNER, token: TOKEN, sessionSecret: null, publicOrigin: 'http://localhost:4000', timeoutMs: 1000, devOperatorBootstrap: false })).toBe(false)
+  })
+})
+
 describe('strict direct Host boundary regression coverage', () => {
   function configureDirectBootstrap(publicOrigin = 'http://localhost:4000') {
     configure({ HANGAR_PUBLIC_ORIGIN: publicOrigin, HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
@@ -548,10 +686,10 @@ describe('strict direct Host boundary regression coverage', () => {
     expect(canBootstrapDevOperatorSession(rawHostRequest(host, url, extra), getRuntimeConfig())).toBe(false)
   })
 
-  it('rejects forwarded identity even when the direct Host and browser proof match', async () => {
+  it('accepts matching forwarded identity when the direct Host and browser proof match', async () => {
     configureDirectBootstrap()
     const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
-    expect(canBootstrapDevOperatorSession(rawHostRequest('localhost:4000', undefined, { 'x-forwarded-host': 'localhost:4000' }), getRuntimeConfig())).toBe(false)
+    expect(canBootstrapDevOperatorSession(rawHostRequest('localhost:4000', undefined, { 'x-forwarded-host': 'localhost:4000', 'x-forwarded-proto': 'http' }), getRuntimeConfig())).toBe(true)
   })
 
   it('keeps the exact localhost:4000 capability baseline green with an explicit Host', async () => {
