@@ -33,10 +33,10 @@ function configureDevBootstrap() {
   process.env.HANGAR_DEV_OPERATOR_BOOTSTRAP = 'true'
 }
 function bootstrapRequest(headers: Record<string, string> = {}) {
-  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { 'x-hangar-runtime-bootstrap': '1', ...headers } })
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { host: 'localhost:3100', 'x-hangar-runtime-bootstrap': '1', ...headers } })
 }
 function headers(csrf = 'csrf-value', includeAuth = true, origin: string | null = ORIGIN, referer: string | null = null, sessionValue = session(), cookieCsrf = csrf) {
-  const value: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie: `hangar_runtime_csrf=${cookieCsrf}${includeAuth ? `; hangar_operator_session=${sessionValue}` : ''}` }
+  const value: Record<string, string> = { host: 'localhost:3100', 'content-type': 'application/json', 'x-csrf-token': csrf, cookie: `hangar_runtime_csrf=${cookieCsrf}${includeAuth ? `; hangar_operator_session=${sessionValue}` : ''}` }
   if (origin !== null) value.origin = origin
   if (referer !== null) value.referer = referer
   return value
@@ -45,11 +45,24 @@ function mockProbeAnd(...responses: Response[]) {
   vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } }))).mockImplementation(() => Promise.resolve(responses.shift() ?? new Response(JSON.stringify(dto), { status: 202, headers: { 'content-type': 'application/json' } }))))
 }
 function authenticatedCapabilityRequest() {
-  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { cookie: `hangar_operator_session=${session()}` } })
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { host: 'localhost:3100', cookie: `hangar_operator_session=${session()}` } })
 }
-async function capability(request = new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`)) {
+async function capability(request = new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { host: 'localhost:3100' } })) {
   const { GET } = await import('@/app/api/v0/runtime/charter-builder/capability/route')
   return GET(request)
+}
+
+function rawCapabilityRequest(host: string | null, url = 'http://localhost:4000/api/v0/runtime/charter-builder/capability', extra: Record<string, string> = {}): Request {
+  const values = new Map(Object.entries({
+    ...(host === null ? {} : { host }),
+    origin: 'http://localhost:4000',
+    referer: 'http://localhost:4000/',
+    'x-hangar-runtime-bootstrap': '1',
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'cors',
+    ...extra,
+  }))
+  return { url, headers: { get: (name: string) => values.get(name.toLowerCase()) ?? null, has: (name: string) => values.has(name.toLowerCase()) } } as unknown as Request
 }
 async function launch(body: unknown, options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string; key?: string; contentType?: string } = {}) {
   const { POST } = await import('@/app/api/v0/runtime/charter-builder/runs/route')
@@ -477,6 +490,62 @@ describe('capability authentication and local bootstrap boundary', () => {
 
     configureDevBootstrap(); const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
     expect((await launch({ task: 'build' }, { auth: false, key: 'launch_1234' })).status).toBe(401)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('strict direct Host capability route boundary regression coverage', () => {
+  function configureDirectBootstrap() {
+    configureDevBootstrap()
+    process.env.HANGAR_PUBLIC_ORIGIN = 'http://localhost:4000'
+  }
+
+  it('returns an unconfigured safe response and does not probe when Host is missing', async () => {
+    configureDirectBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(rawCapabilityRequest(null))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['userinfo', 'user@localhost:4000'],
+    ['query', 'localhost:4000?debug=true'],
+    ['fragment', 'localhost:4000#debug'],
+    ['path', 'localhost:4000/private'],
+    ['backslash', 'localhost:4000\\private'],
+    ['whitespace', 'localhost:4000 '],
+    ['malformed authority', 'localhost:4000:4010'],
+  ] as const)('rejects %s Host with no runner probe', async (_label, host) => {
+    configureDirectBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(rawCapabilityRequest(host))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the exact localhost:4000 direct capability request green and explicitly sends Host', async () => {
+    configureDirectBootstrap()
+    mockProbeAnd()
+    const response = await capability(rawCapabilityRequest('localhost:4000'))
+    expect(await response.json()).toEqual({ available: true, state: 'available' })
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['internal Host', '10.1.2.3:4000', 'http://10.1.2.3:4000/'],
+    ['protocol mismatch', 'localhost:4000', 'https://localhost:4000/'],
+    ['forwarded identity', 'localhost:4000', 'http://localhost:4000/', { 'x-forwarded-host': 'localhost:4000' }],
+    ['origin mismatch', 'localhost:4000', 'http://localhost:4000/', { origin: 'https://evil.example' }],
+  ] as const)('fails closed for %s without probing', async (_label, host, url, extra = {}) => {
+    configureDirectBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(rawCapabilityRequest(host, `${url}/api/v0/runtime/charter-builder/capability`, extra))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
     expect(fetch).not.toHaveBeenCalled()
   })
 })

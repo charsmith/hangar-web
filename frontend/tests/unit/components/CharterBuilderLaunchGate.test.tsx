@@ -52,6 +52,16 @@ describe('CharterBuilderLaunchGate server capability boundary', () => {
     expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
+  it('preserves the exact localhost:4000 dev boundary without a Server Component capability probe', async () => {
+    mocks.headers.mockResolvedValue({ get: (name: string) => ({ host: 'localhost:4000', origin: 'http://localhost:4000', referer: 'http://localhost:4000/', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }[name.toLowerCase()] ?? null) })
+    mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'dev', publicOrigin: 'http://localhost:4000', devOperatorBootstrap: true })
+    const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
+    render(await Gate())
+    expect(screen.getByTestId('safe-launch-child')).toHaveAttribute('data-capability', 'true')
+    expect(mocks.getCapability).not.toHaveBeenCalled()
+    expect(mocks.cookies).not.toHaveBeenCalled()
+  })
+
   it('returns null when an authenticated operator capability is unavailable', async () => {
     mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'operator', publicOrigin: 'http://localhost:3100', devOperatorBootstrap: false })
     mocks.getCapability.mockResolvedValue({ available: false, state: 'unavailable' })

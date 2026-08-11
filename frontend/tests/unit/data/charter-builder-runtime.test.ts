@@ -21,8 +21,21 @@ function signedSession(value = 'operator') {
 }
 function request(session = signedSession()) {
   return new NextRequest('http://localhost:3100/', {
-    headers: { cookie: `hangar_operator_session=${session}` },
+    headers: { host: 'localhost:3100', cookie: `hangar_operator_session=${session}` },
   })
+}
+
+function rawHostRequest(host: string | null, url = 'http://localhost:4000/', extra: Record<string, string> = {}): Request {
+  const values = new Map(Object.entries({
+    ...(host === null ? {} : { host }),
+    origin: 'http://localhost:4000',
+    referer: 'http://localhost:4000/',
+    'x-hangar-runtime-bootstrap': '1',
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'cors',
+    ...extra,
+  }))
+  return { url, headers: { get: (name: string) => values.get(name.toLowerCase()) ?? null, has: (name: string) => values.has(name.toLowerCase()) } } as unknown as Request
 }
 function configure(overrides: Record<string, string | undefined> = {}) {
   process.env.RUNNER_CONTROL_MODE = 'dev'
@@ -214,7 +227,7 @@ describe('charter-builder runtime capability and safe configuration', () => {
 
 describe('explicit local development bootstrap policy', () => {
   function bootstrapRequest(url = 'http://localhost:3100/api/v0/runtime/charter-builder/capability', headers: Record<string, string> = {}) {
-    return new NextRequest(url, { headers: { 'x-hangar-runtime-bootstrap': '1', ...headers } })
+    return new NextRequest(url, { headers: { host: new URL(url).host, 'x-hangar-runtime-bootstrap': '1', ...headers } })
   }
 
   it('keeps dev bootstrap disabled by default and reports that it is not enabled', async () => {
@@ -294,7 +307,7 @@ describe('explicit local development bootstrap policy', () => {
     configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
     const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
     const config = getRuntimeConfig()
-    const proof = { origin: 'http://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
+    const proof = { host: 'localhost:3100', origin: 'http://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
     expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: proof }), config)).toBe(false)
     expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: { ...proof, 'x-hangar-runtime-bootstrap': '0' } }), config)).toBe(false)
     expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: { ...proof, 'X-Hangar-Runtime-Bootstrap': '1' } }), config)).toBe(true)
@@ -344,7 +357,7 @@ describe('explicit local development bootstrap policy', () => {
 
 describe('runtime defensive and browser-boundary edge cases', () => {
   function bootstrapRequest(url = 'http://localhost:3100/api/v0/runtime/charter-builder/capability', headers: Record<string, string> = {}) {
-    return new NextRequest(url, { headers })
+    return new NextRequest(url, { headers: { host: new URL(url).host, ...headers } })
   }
 
   it.each([
@@ -424,7 +437,7 @@ describe('runtime defensive and browser-boundary edge cases', () => {
     configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: 'https://localhost:3100' })
     const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
     const config = getRuntimeConfig()
-    const headers = { 'x-hangar-runtime-bootstrap': '1', origin: 'https://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
+    const headers = { host: 'localhost:3100', 'x-hangar-runtime-bootstrap': '1', origin: 'https://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
     expect(canBootstrapDevOperatorSession(new Request('http://localhost:3100/', { headers }), config)).toBe(false)
     expect(canBootstrapDevOperatorSession(new Request('https://localhost:3100/', { headers }), config)).toBe(true)
     expect(canBootstrapDevOperatorSession({ url: 'malformed', headers: new Headers(headers) } as Request, config)).toBe(false)
@@ -478,5 +491,77 @@ describe('runtime defensive and browser-boundary edge cases', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'content-type': contentType } })))
     const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
     expect((await getCharterBuilderCapability(request())).available).toBe(available)
+  })
+})
+
+describe('strict direct Host boundary regression coverage', () => {
+  function configureDirectBootstrap(publicOrigin = 'http://localhost:4000') {
+    configure({ HANGAR_PUBLIC_ORIGIN: publicOrigin, HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+  }
+
+  it('rejects a missing Host instead of falling back to the URL authority', async () => {
+    configureDirectBootstrap()
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    expect(canBootstrapDevOperatorSession(rawHostRequest(null), getRuntimeConfig())).toBe(false)
+  })
+
+  it.each([
+    ['userinfo', 'user@localhost:4000'],
+    ['query', 'localhost:4000?debug=true'],
+    ['fragment', 'localhost:4000#debug'],
+    ['path', 'localhost:4000/private'],
+    ['backslash', 'localhost:4000\\private'],
+    ['space', 'localhost:4000 '],
+    ['tab', 'localhost:4000\t'],
+    ['control', 'localhost:4000\u0000'],
+    ['multiple authorities', 'localhost:4000,evil.example:4000'],
+    ['empty port', 'localhost:'],
+    ['nonnumeric port', 'localhost:abc'],
+    ['negative port', 'localhost:-1'],
+    ['repeated port separator', 'localhost:4000:4010'],
+    ['overlong port', 'localhost:123456'],
+    ['out of range port', 'localhost:65536'],
+    ['malformed IPv6 bracket', '[::1'],
+    ['unbracketed IPv6', '::1'],
+  ] as const)('rejects raw Host with %s syntax before URL normalization', async (_label, host) => {
+    configureDirectBootstrap()
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    expect(canBootstrapDevOperatorSession(rawHostRequest(host), getRuntimeConfig())).toBe(false)
+  })
+
+  it.each(['localhost:4000', '127.0.0.1:4000', '[::1]:4000'])('accepts the exact loopback Host %s when it matches the request URL', async (host) => {
+    const origin = host.startsWith('[') ? 'http://[::1]:4000' : `http://${host}`
+    configureDirectBootstrap(origin)
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const url = `${origin}/`
+    expect(canBootstrapDevOperatorSession(rawHostRequest(host, url, { origin, referer: `${origin}/` }), getRuntimeConfig())).toBe(true)
+  })
+
+  it.each([
+    ['internal Host', '10.0.0.4:4000', 'http://10.0.0.4:4000/'],
+    ['protocol mismatch', 'localhost:4000', 'https://localhost:4000/'],
+    ['mismatched Origin', 'localhost:4000', 'http://localhost:4000/'],
+  ] as const)('fails closed for %s without probing', async (_label, host, url) => {
+    configureDirectBootstrap()
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const extra = _label === 'mismatched Origin' ? { origin: 'https://evil.example' } : {}
+    expect(canBootstrapDevOperatorSession(rawHostRequest(host, url, extra), getRuntimeConfig())).toBe(false)
+  })
+
+  it('rejects forwarded identity even when the direct Host and browser proof match', async () => {
+    configureDirectBootstrap()
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    expect(canBootstrapDevOperatorSession(rawHostRequest('localhost:4000', undefined, { 'x-forwarded-host': 'localhost:4000' }), getRuntimeConfig())).toBe(false)
+  })
+
+  it('keeps the exact localhost:4000 capability baseline green with an explicit Host', async () => {
+    configureDirectBootstrap()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } })))
+    const { getRuntimeConfig, canBootstrapDevOperatorSession, getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    const direct = rawHostRequest('localhost:4000')
+    const config = getRuntimeConfig()
+    expect(canBootstrapDevOperatorSession(direct, config)).toBe(true)
+    expect(await getCharterBuilderCapability(direct, { requireSession: false })).toEqual({ available: true, state: 'available' })
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
   })
 })

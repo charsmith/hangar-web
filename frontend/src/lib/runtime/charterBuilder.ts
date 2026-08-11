@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import type { NextRequest, NextResponse } from 'next/server'
 import { RUNTIME_BOOTSTRAP_HEADER, RUNTIME_BOOTSTRAP_VALUE, type CharterBuilderRequest, type RuntimeCapability } from '@/lib/types/runtime'
 
@@ -121,12 +122,63 @@ export function hasForwardedIdentityHeaders(request: Request): boolean {
   return ['x-forwarded-host', 'x-forwarded-proto', 'forwarded'].some((name) => request.headers.has(name))
 }
 
+function validHostPort(value: string): boolean {
+  if (!/^\d{1,5}$/.test(value)) return false
+  return Number(value) <= 65535
+}
+
+function validHostName(value: string): boolean {
+  if (!value || value.length > 253) return false
+  const labels = value.split('.')
+  if (labels.some((label) => label.length === 0 || label.length > 63 || !/^[A-Za-z0-9-]+$/.test(label) || label.startsWith('-') || label.endsWith('-'))) return false
+  // A dotted, all-numeric hostname is an IPv4 literal, not a DNS name. Do
+  // not let URL parsing reinterpret malformed values such as 999.1.1.1.
+  if (labels.length > 1 && labels.every((label) => /^\d+$/.test(label)) && isIP(value) !== 4) return false
+  return true
+}
+
+/**
+ * Validate the raw HTTP Host authority before handing it to URL. URL parsing
+ * intentionally normalizes several ambiguous authorities (userinfo, empty or
+ * malformed ports, whitespace), which is unsafe for the request boundary.
+ */
+function strictHost(value: string | null): string | null {
+  if (!value || value.length > 255 || /[^\x21-\x7e]/.test(value) || /[\\/?#@,]/.test(value)) return null
+
+  let hostname: string
+  let port: string | null = null
+  if (value.startsWith('[')) {
+    const close = value.indexOf(']')
+    if (close < 2 || isIP(value.slice(1, close)) !== 6) return null
+    hostname = value.slice(1, close)
+    const suffix = value.slice(close + 1)
+    if (suffix) {
+      if (!suffix.startsWith(':') || !validHostPort(suffix.slice(1))) return null
+      port = suffix.slice(1)
+    }
+  } else {
+    if (value.includes('[') || value.includes(']')) return null
+    const separator = value.indexOf(':')
+    if (separator >= 0) {
+      if (value.indexOf(':', separator + 1) >= 0) return null
+      hostname = value.slice(0, separator)
+      port = value.slice(separator + 1)
+      if (!validHostPort(port)) return null
+    } else {
+      hostname = value
+    }
+    if (!validHostName(hostname)) return null
+  }
+
+  return port === null ? value : `${value.slice(0, value.lastIndexOf(':'))}:${port}`
+}
+
 function actualRequestOrigin(request: Request): string | null {
   try {
     const parsed = new URL(request.url)
     if (!['http:', 'https:'].includes(parsed.protocol)) return null
-    const host = request.headers.get('host') ?? parsed.host
-    if (!host || host.includes('/') || host.includes('\\') || host.includes(' ')) return null
+    const host = strictHost(request.headers.get('host'))
+    if (!host) return null
     return new URL(`${parsed.protocol}//${host}/`).origin
   } catch {
     return null
