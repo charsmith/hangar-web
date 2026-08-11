@@ -220,7 +220,7 @@ export function useCharterBuilderRequest(requestId: string | null, config?: SWRC
 }
 
 export async function launchCharterBuilder(task: string, idempotencyKey: string): Promise<CharterBuilderRequest> {
-  return runtimeRequest<CharterBuilderRequest>('/api/v0/runtime/charter-builder/runs', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': runtimeCsrf(), 'idempotency-key': idempotencyKey }, body: JSON.stringify({ task }) })
+  return runtimeRequest<CharterBuilderRequest>('/api/v0/runtime/charter-builder/runs', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': runtimeCsrf(), 'idempotency-key': idempotencyKey, [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE }, body: JSON.stringify({ task }) })
 }
 
 export async function cancelCharterBuilder(requestId: string): Promise<CharterBuilderRequest> {

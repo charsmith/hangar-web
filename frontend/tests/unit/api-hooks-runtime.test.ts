@@ -90,7 +90,7 @@ describe('charter-builder client hooks and same-origin helpers', () => {
     vi.stubGlobal('fetch', fetch)
     const { launchCharterBuilder } = await hooks()
     await launchCharterBuilder('build it', 'launch_1234')
-    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/runs', expect.objectContaining({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ task: 'build it' }), headers: { 'content-type': 'application/json', 'x-csrf-token': 'csrf-token', 'idempotency-key': 'launch_1234' } }))
+    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/runs', expect.objectContaining({ method: 'POST', credentials: 'same-origin', body: JSON.stringify({ task: 'build it' }), headers: { 'content-type': 'application/json', 'x-csrf-token': 'csrf-token', 'idempotency-key': 'launch_1234', [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE } }))
   })
 
   it('cancels with DELETE and no body using same-origin credentials and CSRF', async () => {

@@ -1,4 +1,4 @@
-import { getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession, csrfValid, sameOrigin, readTask, isSafeIdempotencyKey, runnerRequest, authorization, projectCharterBuilderRequest, safeError, mapRunnerStatus } from '@/lib/runtime/charterBuilder'
+import { canBootstrapDevOperatorSession, getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession, csrfValid, sameOrigin, readTask, isSafeIdempotencyKey, runnerRequest, authorization, projectCharterBuilderRequest, safeError, mapRunnerStatus } from '@/lib/runtime/charterBuilder'
 
 export async function POST(request: Request): Promise<Response> {
   const config = getRuntimeConfig()
@@ -9,7 +9,10 @@ export async function POST(request: Request): Promise<Response> {
   const task = await readTask(request)
   const key = request.headers.get('idempotency-key')
   if (!task || !key || !isSafeIdempotencyKey(key)) return safeError(400)
-  const capability = await getCharterBuilderCapability(request)
+  const bootstrapEligible = canBootstrapDevOperatorSession(request, config)
+  const capability = bootstrapEligible
+    ? await getCharterBuilderCapability(request, { requireSession: false, allowExplicitDevBootstrap: true })
+    : await getCharterBuilderCapability(request)
   if (!capability.available) return safeError(capability.state === 'unavailable' ? 503 : 403)
   const url = `${config.runnerUrl}/v1/charter-builder/runs`
   try {

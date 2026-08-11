@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RUNTIME_BOOTSTRAP_HEADER, RUNTIME_BOOTSTRAP_VALUE } from '@/lib/types/runtime'
 
 const TOKEN = Buffer.alloc(32, 9).toString('base64url')
 const SECRET = 's'.repeat(64)
@@ -64,11 +65,13 @@ function rawCapabilityRequest(host: string | null, url = 'http://localhost:4000/
   }))
   return { url, headers: { get: (name: string) => values.get(name.toLowerCase()) ?? null, has: (name: string) => values.has(name.toLowerCase()) } } as unknown as Request
 }
-async function launch(body: unknown, options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string; key?: string; contentType?: string } = {}) {
+async function launch(body: unknown, options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string; key?: string; contentType?: string; extraHeaders?: Record<string, string> } = {}) {
   const { POST } = await import('@/app/api/v0/runtime/charter-builder/runs/route')
   const h = headers(options.csrf, options.auth, options.origin, options.referer, options.sessionValue, options.cookieCsrf)
+  h[RUNTIME_BOOTSTRAP_HEADER] = RUNTIME_BOOTSTRAP_VALUE
   if (options.key !== undefined) h['idempotency-key'] = options.key
   if (options.contentType !== undefined) h['content-type'] = options.contentType
+  Object.assign(h, options.extraHeaders)
   return POST(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/runs`, { method: 'POST', headers: h, body: typeof body === 'string' ? body : JSON.stringify(body) }))
 }
 async function status(id: string, method: 'GET' | 'DELETE' = 'GET', options: { csrf?: string; auth?: boolean; origin?: string | null; referer?: string | null; sessionValue?: string; cookieCsrf?: string } = {}) {
@@ -183,8 +186,8 @@ describe('charter-builder launch authentication and validation', () => {
     ['empty task', { body: { task: '  ' } }],
     ['NUL task', { body: { task: 'build\0secret' } }],
     ['non-string task', { body: { task: 42 } }],
-  ] as const)('returns 400 for %s', async (_name, input) => {
-    configure(); vi.stubGlobal('fetch', vi.fn())
+  ] as const)('returns 400 for %s before capability probing, including during bootstrap-enabled development', async (_name, input) => {
+    configureDevBootstrap(); vi.stubGlobal('fetch', vi.fn())
     const response = await launch(input.body, input)
     expect(response.status).toBe(400)
     expect(vi.mocked(fetch)).not.toHaveBeenCalled()
@@ -198,8 +201,8 @@ describe('charter-builder launch authentication and validation', () => {
     expect((await launch({ task: 'é'.repeat(32768) + 'x' }, { key: 'launch_1234' })).status).toBe(400)
   })
 
-  it.each(['', 'short7', 'a'.repeat(129), '-abcdefg', '_abcdefg', 'bad key!', 'a/bcdefg'])('rejects unsafe or missing Idempotency-Key %j', async (key) => {
-    configure(); vi.stubGlobal('fetch', vi.fn())
+  it.each(['', 'short7', 'a'.repeat(129), '-abcdefg', '_abcdefg', 'bad key!', 'a/bcdefg'])('rejects unsafe or missing Idempotency-Key %j before capability probing, including during bootstrap-enabled development', async (key) => {
+    configureDevBootstrap(); vi.stubGlobal('fetch', vi.fn())
     const response = await launch({ task: 'build' }, { key })
     expect(response.status).toBe(400); expect(vi.mocked(fetch)).not.toHaveBeenCalled()
   })
@@ -239,6 +242,49 @@ describe('charter-builder launch authentication and validation', () => {
     expect(operation[0]).toBe(`${RUNNER}/v1/charter-builder/runs`)
     expect(operation[1]).toMatchObject({ method: 'POST', body: JSON.stringify({ task: '  build a dashboard  ' }), headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'launch_1234' } })
     expect(JSON.stringify(publicBody)).not.toMatch(/private|secret|leak/)
+  })
+
+  it('accepts a matching forwarded local-dev bootstrap launch and returns only the strict public DTO', async () => {
+    configureDevBootstrap()
+    mockProbeAnd(new Response(JSON.stringify({ ...dto, task: 'private', path: '/runner-only' }), { status: 202, headers: { 'content-type': 'application/json' } }))
+    const response = await launch({ task: 'build' }, { key: 'launch_1234', extraHeaders: { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http' } })
+    expect(response.status).toBe(202)
+    expect(await response.json()).toEqual(dto)
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(globalThis.fetch).mock.calls[0][0]).toBe(`${RUNNER}/v1/charter-builder/requests/capability-probe`)
+    expect(vi.mocked(globalThis.fetch).mock.calls[1][0]).toBe(`${RUNNER}/v1/charter-builder/runs`)
+  })
+
+  it('rejects matching forwarded metadata in operator mode before any capability probe', async () => {
+    configure()
+    process.env.RUNNER_CONTROL_MODE = 'operator'
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await launch({ task: 'build' }, { key: 'launch_1234', extraHeaders: { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http' } })
+    expect(response.status).toBe(403)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['mismatched forwarded host', { 'x-forwarded-host': 'evil.example:3100' }],
+    ['unsafe comma-separated forwarded host', { 'x-forwarded-host': 'localhost:3100, localhost:3100' }],
+    ['unsupported forwarded parameter', { forwarded: 'for=127.0.0.1;host=localhost:3100;proto=http' }],
+  ] as const)('rejects %s in bootstrap-enabled development before any capability probe', async (_label, extraHeaders) => {
+    configureDevBootstrap()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await launch({ task: 'build' }, { key: 'launch_1234', extraHeaders })
+    expect(response.status).toBe(403)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects matching forwarded metadata when development bootstrap is disabled before any capability probe', async () => {
+    configure()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await launch({ task: 'build' }, { key: 'launch_1234', extraHeaders: { 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http' } })
+    expect(response.status).toBe(403)
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 
