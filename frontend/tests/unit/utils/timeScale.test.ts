@@ -252,6 +252,41 @@ describe('buildAgentOrder', () => {
     expect(buildAgentOrder(events)[0]).toBe('a')
   })
 
+  it('uses pre-join sender tiers when no sender has a reply', () => {
+    const multiplePreJoin = [
+      makeEvent({ tsOffsetMs: 0, event: 'send', from: 'a', to: 'worker' }),
+      makeEvent({ tsOffsetMs: 1, event: 'send', from: 'a', to: 'worker' }),
+      makeEvent({ tsOffsetMs: 2, event: 'send', from: 'b', to: 'worker' }),
+      makeEvent({ tsOffsetMs: 100, event: 'join', from: 'worker' }),
+    ]
+    expect(buildAgentOrder(multiplePreJoin)[0]).toBe('a')
+
+    const onePreJoin = [
+      makeEvent({ tsOffsetMs: 0, event: 'send', from: 'a', to: 'worker' }),
+      makeEvent({ tsOffsetMs: 100, event: 'join', from: 'worker' }),
+      makeEvent({ tsOffsetMs: 200, event: 'send', from: 'b', to: 'worker' }),
+    ]
+    expect(buildAgentOrder(onePreJoin)[0]).toBe('a')
+  })
+
+  it('orders workers across joined and unjoined timing combinations', () => {
+    const bothUnjoined = [
+      makeEvent({ tsOffsetMs: 0, event: 'send', from: 'coordinator', to: 'worker-a' }),
+      makeEvent({ tsOffsetMs: 1, event: 'send', from: 'coordinator', to: 'worker-b' }),
+      makeEvent({ tsOffsetMs: 2, event: 'receive', from: 'worker-a' }),
+      makeEvent({ tsOffsetMs: 3, event: 'receive', from: 'worker-b' }),
+    ]
+    expect(buildAgentOrder(bothUnjoined)[0]).toBe('coordinator')
+
+    const oneJoined = [
+      makeEvent({ tsOffsetMs: 0, event: 'send', from: 'coordinator', to: 'worker-b' }),
+      makeEvent({ tsOffsetMs: 1, event: 'send', from: 'coordinator', to: 'worker-a' }),
+      makeEvent({ tsOffsetMs: 2, event: 'join', from: 'worker-a' }),
+      makeEvent({ tsOffsetMs: 3, event: 'receive', from: 'worker-b' }),
+    ]
+    expect(buildAgentOrder(oneJoined)[0]).toBe('coordinator')
+  })
+
   it('falls back to the most active agent when no sender is a coordinator candidate', () => {
     const events = [
       makeEvent({ tsOffsetMs: 0, event: 'receive', from: 'a', msg_id: 'x' }),
@@ -275,9 +310,10 @@ describe('buildActivityPairs', () => {
     expect(pairs[0].msgId).toBe('m1')
   })
 
-  it('unpaired receive (no reply) excluded from result', () => {
+  it('unpaired receive (no reply) and orphan reply are excluded from result', () => {
     const events: ComsEvent[] = [
       makeEvent({ tsOffsetMs: 100, event: 'receive', from: 'worker-a', msg_id: 'm-no-reply' }),
+      makeEvent({ tsOffsetMs: 200, event: 'reply', from: 'worker-a', msg_id: 'orphan' }),
     ]
     expect(buildActivityPairs(events)).toHaveLength(0)
   })

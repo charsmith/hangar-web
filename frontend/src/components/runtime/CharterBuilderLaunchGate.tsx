@@ -1,49 +1,52 @@
 import { cookies, headers } from 'next/headers'
 import CharterBuilderLaunch from '@/components/runtime/CharterBuilderLaunch'
-import { canRenderDevBootstrapNavigation, getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession } from '@/lib/runtime/charterBuilder'
+import { getCharterBuilderCapability, getRuntimeConfig, hasValidOperatorSession } from '@/lib/runtime/charterBuilder'
 
-/**
- * Server-only capability boundary. Controls are emitted only after the fixed
- * runner probe succeeds; no runtime configuration is passed to the browser.
- */
-export default function CharterBuilderLaunchGate(): React.JSX.Element | Promise<React.JSX.Element | null> | null {
-  const config = getRuntimeConfig()
-  if (config.state !== 'configured') return null
-  return resolveConfiguredCapability(config)
+function safeHost(host: string | null): boolean {
+  if (!host || host.includes('/') || host.includes('\\') || /[\s@]/.test(host)) return false
+  try {
+    const parsed = new URL(`http://${host}/`)
+    return parsed.hostname.length > 0 && parsed.host === host
+  } catch { return false }
 }
 
-async function resolveConfiguredCapability(config: ReturnType<typeof getRuntimeConfig>): Promise<React.JSX.Element | null> {
+function hasForwarded(headersValue: { get(name: string): string | null }): boolean {
+  return ['x-forwarded-host', 'x-forwarded-proto', 'forwarded'].some((name) => headersValue.get(name) !== null)
+}
+
+export function sameOriginHeaders(request: Request, expected: string): boolean {
+  const origin = request.headers.get('origin')
+  if (origin && origin !== expected) return false
+  const referer = request.headers.get('referer')
+  if (!referer) return true
+  try { return new URL(referer).origin === expected } catch { return false }
+}
+
+export default function CharterBuilderLaunchGate(): React.JSX.Element | Promise<React.JSX.Element | null> | null {
+  const config = getRuntimeConfig()
+  if (config.state !== 'configured' || !config.publicOrigin) return null
+  return resolveGate(config)
+}
+
+async function resolveGate(config: ReturnType<typeof getRuntimeConfig>): Promise<React.JSX.Element | null> {
   const incoming = await headers()
-  const cookieStore = await cookies()
   const host = incoming.get('host')
-  if (!host || host.includes('/') || host.includes('\\')) return null
-
-  // Direct Compose publishes the app itself. Forwarded host/protocol headers
-  // are deliberately not copied because no trusted proxy is configured.
+  if (!safeHost(host) || hasForwarded(incoming)) return null
+  const safeHostValue = host as string
   let request: Request
-  try {
-    request = new Request(`http://${host}/`, {
-      headers: {
-        ...(incoming.get('origin') ? { origin: incoming.get('origin') as string } : {}),
-        ...(incoming.get('referer') ? { referer: incoming.get('referer') as string } : {}),
-        ...(incoming.get('sec-fetch-mode') ? { 'sec-fetch-mode': incoming.get('sec-fetch-mode') as string } : {}),
-        ...(incoming.get('sec-fetch-dest') ? { 'sec-fetch-dest': incoming.get('sec-fetch-dest') as string } : {}),
-        ...(incoming.get('sec-fetch-site') ? { 'sec-fetch-site': incoming.get('sec-fetch-site') as string } : {}),
-        ...(incoming.get('cookie') ? { cookie: incoming.get('cookie') as string } : {}),
-        ...(cookieStore.toString() ? { cookie: cookieStore.toString() } : {}),
-      },
-    })
-  } catch {
-    return null
-  }
+  try { request = new Request(`http://${safeHostValue}/`, { headers: incoming }) } catch { return null }
+  let configuredOrigin: URL
+  try { configuredOrigin = new URL(config.publicOrigin as string) } catch { return null }
+  const actual = new URL(`http://${safeHostValue}/`)
+  if (configuredOrigin.hostname !== actual.hostname || configuredOrigin.port !== actual.port) return null
+  if (!sameOriginHeaders(request, config.publicOrigin as string)) return null
 
-  const devBootstrapNavigation = config.mode === 'dev' && config.devOperatorBootstrap
-  if (devBootstrapNavigation) {
-    if (!canRenderDevBootstrapNavigation(request, config)) return null
-  } else {
-    if (!hasValidOperatorSession(request, config)) return null
-    if (config.publicOrigin && new URL(request.url).origin !== config.publicOrigin) return null
-  }
-  const capability = await getCharterBuilderCapability(request)
+  if (config.mode === 'dev' && config.devOperatorBootstrap) return <CharterBuilderLaunch capabilityAvailable />
+
+  const cookieStore = await cookies()
+  const cookieHeader = cookieStore.toString()
+  const authenticatedRequest = new Request(request, { headers: { ...Object.fromEntries(request.headers.entries()), cookie: cookieHeader } })
+  if (!hasValidOperatorSession(authenticatedRequest, config)) return null
+  const capability = await getCharterBuilderCapability(authenticatedRequest)
   return capability.available ? <CharterBuilderLaunch capabilityAvailable /> : null
 }

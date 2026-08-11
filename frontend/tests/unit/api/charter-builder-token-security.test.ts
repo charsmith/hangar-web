@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TOKEN = Buffer.alloc(32, 3).toString('base64url')
-const SECRET = 'z'.repeat(32)
+const SECRET = 'z'.repeat(64)
 const ORIGIN = 'http://localhost:3100'
 const RUNNER = 'https://private-runner.example:9443'
 const signed = `operator.${createHmac('sha256', SECRET).update('operator').digest('base64url')}`

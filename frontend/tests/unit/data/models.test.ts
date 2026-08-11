@@ -98,6 +98,31 @@ describe('empty and zero states', () => {
 // ─── Team run — per_agent "usage" nested object ───────────────────────────────
 
 describe('team run per_agent with nested "usage" object', () => {
+  it('uses safe fallbacks when nested usage fields and legacy top-level fields are absent', async () => {
+    writeManifest(root, 'charter-a', 'run-fallbacks', {
+      charter: 'charter-a',
+      kind: 'team',
+      run_id: 'run-fallbacks',
+      task: 'task',
+      workDir: '/tmp',
+      started: daysAgo(1),
+      completed: daysAgo(1),
+      outcome: 'success',
+      team_state: 'completed',
+      members: [],
+      usage: {
+        per_agent: [
+          { agent: 'nested-missing', model: 'claude-sonnet-4-6', input: 8, output: 9, usage: { cost: 2 } },
+          { agent: 'legacy-missing', model: 'claude-opus-4-8', usage: {} },
+        ],
+      },
+    })
+    const { getModelStats } = await data()
+    const result = getModelStats()
+    expect(result.models.find((entry) => entry.model === 'Sonnet 4.6')).toMatchObject({ turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 2 })
+    expect(result.models.find((entry) => entry.model === 'Opus 4')).toMatchObject({ turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 })
+  })
+
   it('aggregates cost from team run per_agent entry with nested "usage" object', async () => {
     writeManifest(root, 'charter-a', 'run-1', {
       charter: 'charter-a',

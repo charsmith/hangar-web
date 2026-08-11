@@ -36,24 +36,32 @@ beforeEach(() => {
 })
 
 describe('CharterBuilderLaunchGate server capability boundary', () => {
-  it('renders the safe client child when configured capability is available', async () => {
-    mocks.getCapability.mockResolvedValue({ available: true, state: 'available' })
+  it('rejects a malformed Referer while preserving same-origin header fallback behavior', async () => {
+    const { sameOriginHeaders } = await import('@/components/runtime/CharterBuilderLaunchGate')
+    expect(sameOriginHeaders(new Request('http://localhost:3100/', { headers: { referer: 'not a URL' } }), 'http://localhost:3100')).toBe(false)
+    expect(sameOriginHeaders(new Request('http://localhost:3100/', { headers: { origin: 'https://evil.example' } }), 'http://localhost:3100')).toBe(false)
+    expect(sameOriginHeaders(new Request('http://localhost:3100/'), 'http://localhost:3100')).toBe(true)
+  })
+
+  it('renders an inert safe client boundary for configured local dev without probing', async () => {
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
     const result = await Gate()
     render(result)
     expect(screen.getByTestId('safe-launch-child')).toHaveAttribute('data-capability', 'true')
-    expect(mocks.cookies).toHaveBeenCalledTimes(1)
-    expect(mocks.getCapability).toHaveBeenCalledWith(expect.any(Request))
+    expect(mocks.cookies).not.toHaveBeenCalled()
+    expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
-  it('returns null when configured capability is unavailable', async () => {
+  it('returns null when an authenticated operator capability is unavailable', async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'operator', publicOrigin: 'http://localhost:3100', devOperatorBootstrap: false })
     mocks.getCapability.mockResolvedValue({ available: false, state: 'unavailable' })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
     expect(await Gate()).toBeNull()
     expect(mocks.cookies).toHaveBeenCalledTimes(1)
   })
 
-  it('returns null when configured capability has no operator session', async () => {
+  it('returns null when configured operator capability has no operator session', async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'operator', publicOrigin: 'http://localhost:3100', devOperatorBootstrap: false })
     mocks.cookies.mockResolvedValue({ toString: () => '' })
     mocks.getCapability.mockResolvedValue({ available: false, state: 'unconfigured' })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
@@ -69,25 +77,24 @@ describe('CharterBuilderLaunchGate server capability boundary', () => {
     expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
-  it('constructs the gate request from actual Host and direct protocol, not configured or forwarded identity', async () => {
+  it('screens forwarded identity and does not copy it into any gate request', async () => {
     mocks.headers.mockResolvedValue({ get: (name: string) => ({ host: 'localhost:3100', origin: 'http://localhost:3100', referer: 'http://localhost:3100/', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }[name.toLowerCase()] ?? null) })
     mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'dev', publicOrigin: 'http://configured.example:9999', devOperatorBootstrap: true })
-    mocks.getCapability.mockResolvedValue({ available: true, state: 'available' })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
-    await Gate()
-    const request = mocks.getCapability.mock.calls[0][0] as Request
-    expect(new URL(request.url).host).toBe('localhost:3100')
-    expect(new URL(request.url).protocol).toBe('http:')
-    expect(request.headers.get('x-forwarded-host')).toBeNull()
-    expect(request.headers.get('x-forwarded-proto')).toBeNull()
-    expect(request.headers.get('origin')).toBe('http://localhost:3100')
-    expect(request.headers.get('referer')).toBe('http://localhost:3100/')
-    expect(mocks.canRenderNavigation).toHaveBeenCalledWith(request, expect.anything())
+    expect(await Gate()).toBeNull()
+    expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
   it('does not emit controls for an actual unsafe Host even when forwarded headers claim localhost', async () => {
     mocks.headers.mockResolvedValue({ get: (name: string) => ({ host: 'localhost.evil.example:3100', 'x-forwarded-host': 'localhost:3100', 'x-forwarded-proto': 'http', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }[name.toLowerCase()] ?? null) })
     mocks.canRenderNavigation.mockImplementation((request: Request) => new URL(request.url).hostname === 'localhost')
+    const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
+    expect(await Gate()).toBeNull()
+    expect(mocks.getCapability).not.toHaveBeenCalled()
+  })
+
+  it.each(['x-forwarded-host', 'x-forwarded-proto', 'forwarded'])('rejects local dev gate on any present %s header, including empty values', async (headerName) => {
+    mocks.headers.mockResolvedValue({ get: (name: string) => ({ host: 'localhost:3100', [headerName]: '' }[name.toLowerCase()] ?? null) })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
     expect(await Gate()).toBeNull()
     expect(mocks.getCapability).not.toHaveBeenCalled()
@@ -104,7 +111,8 @@ describe('CharterBuilderLaunchGate server capability boundary', () => {
     expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
-  it('emits the launch client boundary only for available capability', async () => {
+  it('emits the launch client boundary only for available operator capability', async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'operator', publicOrigin: 'http://localhost:3100', devOperatorBootstrap: false })
     mocks.getCapability.mockResolvedValue({ available: false, state: 'unavailable' })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
     expect(await Gate()).toBeNull()
@@ -142,10 +150,27 @@ describe('CharterBuilderLaunchGate server capability boundary', () => {
     expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 
-  it('does not render a dev bootstrap boundary when navigation eligibility rejects metadata', async () => {
-    mocks.canRenderNavigation.mockReturnValue(false)
+  it.each(['localhost\\evil:3100', 'user@localhost:3100', '[::1'])('rejects Host syntax that cannot safely form the gate URL: %s', async (host) => {
+    mocks.headers.mockResolvedValue({ get: (name: string) => name.toLowerCase() === 'host' ? host : null })
     const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
     expect(await Gate()).toBeNull()
+    expect(mocks.getCapability).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the configured public origin is malformed', async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ state: 'configured', mode: 'dev', publicOrigin: 'not a URL', devOperatorBootstrap: true })
+    const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
+    expect(await Gate()).toBeNull()
+    expect(mocks.getCapability).not.toHaveBeenCalled()
+  })
+
+  it('renders the configured local dev boundary without navigation metadata', async () => {
+    mocks.canRenderNavigation.mockReturnValue(false)
+    mocks.headers.mockResolvedValue({ get: (name: string) => ({ host: 'localhost:3100' }[name.toLowerCase()] ?? null) })
+    const { default: Gate } = await import('@/components/runtime/CharterBuilderLaunchGate')
+    render(await Gate())
+    expect(screen.getByTestId('safe-launch-child')).toHaveAttribute('data-capability', 'true')
+    expect(mocks.canRenderNavigation).not.toHaveBeenCalled()
     expect(mocks.getCapability).not.toHaveBeenCalled()
   })
 

@@ -5,7 +5,7 @@ import type { TaskLedger, CharterStats } from './types/task'
 import type { AgentDefinition, CharterDetail, CharterSummary } from './types/charter'
 import type { AgentSession } from './types/session'
 import type { RunCommits, CommitDetailEnvelope } from './types/commits'
-import type { CharterBuilderRequest, RuntimeCapability } from './types/runtime'
+import { RUNTIME_BOOTSTRAP_HEADER, RUNTIME_BOOTSTRAP_VALUE, type CharterBuilderRequest, type RuntimeCapability } from './types/runtime'
 import { isValidTimestamp } from './utils/runTiming'
 import { isDashboardWindow } from './utils/dashboardWindow'
 
@@ -185,13 +185,38 @@ async function runtimeRequest<T>(url: string, init: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
+async function capabilityFetcher(url: string): Promise<RuntimeCapability> {
+  return fetcherWithInit<RuntimeCapability>(url, {
+    credentials: 'same-origin',
+    headers: { [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE },
+  })
+}
+
+export async function fetcherWithInit<T>(url: string, init: RequestInit): Promise<T> {
+  const response = await fetch(url, init)
+  if (!response.ok) {
+    let body: unknown
+    try {
+      const text = await response.text()
+      if (text) {
+        try { body = JSON.parse(text) as unknown } catch {
+          if (!response.headers.get('content-type')?.toLowerCase().includes('json')) body = text
+        }
+      }
+    } catch { /* retain generic status */ }
+    throw new ApiError(response.status, conciseErrorMessage(response.status, response.statusText, body), body)
+  }
+  return response.json() as Promise<T>
+}
+
 export function useCharterBuilderCapability(config?: SWRConfiguration<RuntimeCapability>) {
-  return useSWR<RuntimeCapability>('/api/v0/runtime/charter-builder/capability', fetcher, { ...config, refreshInterval: 0, revalidateOnFocus: true, revalidateOnReconnect: true })
+  return useSWR<RuntimeCapability>('/api/v0/runtime/charter-builder/capability', capabilityFetcher, { ...config, refreshInterval: 0, revalidateOnFocus: true, revalidateOnReconnect: true })
 }
 
 export function useCharterBuilderRequest(requestId: string | null, config?: SWRConfiguration<CharterBuilderRequest>) {
   const key = requestId && RUNTIME_ID.test(requestId) ? `/api/v0/runtime/charter-builder/requests/${encodeURIComponent(requestId)}` : null
-  return useSWR<CharterBuilderRequest>(key, (url: string) => runtimeRequest<CharterBuilderRequest>(url, { method: 'GET' }), { ...config, refreshInterval: 2000, revalidateOnFocus: true, revalidateOnReconnect: true })
+  const refreshInterval = requestId ? (config?.refreshInterval ?? 2000) : 0
+  return useSWR<CharterBuilderRequest>(key, (url: string) => runtimeRequest<CharterBuilderRequest>(url, { method: 'GET' }), { ...config, refreshInterval, revalidateOnFocus: Boolean(refreshInterval), revalidateOnReconnect: Boolean(refreshInterval) })
 }
 
 export async function launchCharterBuilder(task: string, idempotencyKey: string): Promise<CharterBuilderRequest> {

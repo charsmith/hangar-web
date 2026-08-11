@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TOKEN = Buffer.alloc(32, 7).toString('base64url')
-const SECRET = 'a'.repeat(32)
+const SECRET = 'a'.repeat(64)
 const RUNNER = 'http://runner.internal:4010'
 const RUNTIME_ENV_KEYS = ['RUNNER_CONTROL_MODE', 'CHARTER_BUILDER_RUNNER_URL', 'RUNNER_CONTROL_TOKEN', 'HANGAR_OPERATOR_SESSION_SECRET', 'HANGAR_PUBLIC_ORIGIN', 'HANGAR_RUNTIME_TIMEOUT_MS', 'HANGAR_DEV_OPERATOR_BOOTSTRAP', 'NODE_ENV'] as const
 const originalRuntimeEnv = Object.fromEntries(RUNTIME_ENV_KEYS.map((key) => [key, process.env[key]])) as Record<(typeof RUNTIME_ENV_KEYS)[number], string | undefined>
@@ -214,7 +214,7 @@ describe('charter-builder runtime capability and safe configuration', () => {
 
 describe('explicit local development bootstrap policy', () => {
   function bootstrapRequest(url = 'http://localhost:3100/api/v0/runtime/charter-builder/capability', headers: Record<string, string> = {}) {
-    return new NextRequest(url, { headers })
+    return new NextRequest(url, { headers: { 'x-hangar-runtime-bootstrap': '1', ...headers } })
   }
 
   it('keeps dev bootstrap disabled by default and reports that it is not enabled', async () => {
@@ -288,6 +288,16 @@ describe('explicit local development bootstrap policy', () => {
     const config = getRuntimeConfig()
     expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { origin: 'http://localhost:3100', 'sec-fetch-mode': 'cors' }), config)).toBe(true)
     expect(canBootstrapDevOperatorSession(bootstrapRequest(undefined, { referer: 'http://localhost:3100/' }), config)).toBe(true)
+  })
+
+  it('requires the shared bootstrap marker with the exact header name and value', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    const proof = { origin: 'http://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
+    expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: proof }), config)).toBe(false)
+    expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: { ...proof, 'x-hangar-runtime-bootstrap': '0' } }), config)).toBe(false)
+    expect(canBootstrapDevOperatorSession(new NextRequest('http://localhost:3100/', { headers: { ...proof, 'X-Hangar-Runtime-Bootstrap': '1' } }), config)).toBe(true)
   })
 
   it('requires same-origin fetch metadata when Origin and Referer are absent', async () => {
@@ -391,7 +401,7 @@ describe('runtime defensive and browser-boundary edge cases', () => {
   it('marks a bootstrap session Secure when the actual request is HTTPS', async () => {
     configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: 'https://localhost:3100' })
     const { getRuntimeConfig, provisionDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
-    const request = bootstrapRequest('https://localhost:3100/api/v0/runtime/charter-builder/capability', { referer: 'https://localhost:3100/' })
+    const request = bootstrapRequest('https://localhost:3100/api/v0/runtime/charter-builder/capability', { 'x-hangar-runtime-bootstrap': '1', referer: 'https://localhost:3100/' })
     const response = NextResponse.json({ ok: true })
     provisionDevOperatorSession(response, request, getRuntimeConfig())
     expect(response.headers.get('set-cookie')).toMatch(/Secure/i)
@@ -408,5 +418,65 @@ describe('runtime defensive and browser-boundary edge cases', () => {
     const { readTask } = await import('@/lib/runtime/charterBuilder')
     const request = new Request('http://localhost:3100/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: new Uint8Array([0xff, 0xfe]) })
     expect(await readTask(request)).toBeNull()
+  })
+
+  it('uses the direct Request URL protocol for HTTP and HTTPS bootstrap authority', async () => {
+    configure({ HANGAR_DEV_OPERATOR_BOOTSTRAP: 'true', HANGAR_PUBLIC_ORIGIN: 'https://localhost:3100' })
+    const { getRuntimeConfig, canBootstrapDevOperatorSession } = await import('@/lib/runtime/charterBuilder')
+    const config = getRuntimeConfig()
+    const headers = { 'x-hangar-runtime-bootstrap': '1', origin: 'https://localhost:3100', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }
+    expect(canBootstrapDevOperatorSession(new Request('http://localhost:3100/', { headers }), config)).toBe(false)
+    expect(canBootstrapDevOperatorSession(new Request('https://localhost:3100/', { headers }), config)).toBe(true)
+    expect(canBootstrapDevOperatorSession({ url: 'malformed', headers: new Headers(headers) } as Request, config)).toBe(false)
+  })
+
+  it('requires the full canonical environment contract: 43-character token and 64-character secret', async () => {
+    configure({ RUNNER_CONTROL_TOKEN: TOKEN, HANGAR_OPERATOR_SESSION_SECRET: 's'.repeat(64), HANGAR_PUBLIC_ORIGIN: 'http://localhost:3100' })
+    const { getRuntimeConfig } = await import('@/lib/runtime/charterBuilder')
+    expect(TOKEN).toHaveLength(43)
+    expect(getRuntimeConfig()).toMatchObject({ state: 'configured', runnerUrl: RUNNER, token: TOKEN, publicOrigin: 'http://localhost:3100' })
+    vi.resetModules()
+    configure({ HANGAR_OPERATOR_SESSION_SECRET: 's'.repeat(63) })
+    expect((await import('@/lib/runtime/charterBuilder')).getRuntimeConfig().state).toBe('unconfigured')
+  })
+
+  it.each([
+    ['empty value', ''],
+    ['comma-separated value', 'proxy-a, proxy-b'],
+  ])('denies %s forwarded identity headers before valid-session capability probing', async (_label, value) => {
+    configure()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    for (const name of ['x-forwarded-host', 'x-forwarded-proto', 'forwarded']) {
+      const result = await getCharterBuilderCapability(new NextRequest('http://localhost:3100/', { headers: { cookie: `hangar_operator_session=${signedSession()}`, [name]: value } }))
+      expect(result).toEqual({ available: false, state: 'unconfigured' })
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ runner_ready: true }, { available: true, state: 'available' }],
+    [{ runner_ready: false }, { available: false, state: 'unavailable' }],
+    [{ runner_ready: 'true' }, { available: false, state: 'unavailable' }],
+    [{ runner_ready: true, secret: 'must not project' }, { available: true, state: 'available' }],
+    [null, { available: false, state: 'unavailable' }],
+    [['runner_ready'], { available: false, state: 'unavailable' }],
+  ] as const)('uses the private capability probe DTO %j without applying the public request DTO', async (body, expected) => {
+    configure()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    expect(await getCharterBuilderCapability(request())).toEqual(expected)
+  })
+
+  it.each([
+    [404, JSON.stringify({ error: 'not_found' }), 'application/json', true],
+    [404, JSON.stringify({ error: 'other' }), 'application/json', false],
+    [404, 'not json', 'text/plain', false],
+  ] as const)('accepts only a strict not_found 404 probe response (%s)', async (status, body, contentType, available) => {
+    configure()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'content-type': contentType } })))
+    const { getCharterBuilderCapability } = await import('@/lib/runtime/charterBuilder')
+    expect((await getCharterBuilderCapability(request())).available).toBe(available)
   })
 })

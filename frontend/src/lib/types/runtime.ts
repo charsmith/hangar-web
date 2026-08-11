@@ -1,3 +1,6 @@
+export const RUNTIME_BOOTSTRAP_HEADER = 'x-hangar-runtime-bootstrap' as const
+export const RUNTIME_BOOTSTRAP_VALUE = '1' as const
+
 export type RuntimeCapabilityState = 'disabled' | 'unconfigured' | 'unavailable' | 'available'
 
 export interface RuntimeCapability {

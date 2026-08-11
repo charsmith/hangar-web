@@ -16,6 +16,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   process.env = { ...originalEnv }
   fs.rmSync(root, { recursive: true, force: true })
   vi.restoreAllMocks()
@@ -158,6 +159,7 @@ describe('run filesystem compatibility and domain semantics', () => {
   })
 
   it('counts rejected and completed-without-outcome in the denominator but not numerator', async () => {
+    vi.setSystemTime(new Date('2026-07-11T12:00:00.000Z'))
     const { getStats } = await data()
     const stats = getStats(30) as Record<string, unknown>
     expect(stats.successRate).toBeCloseTo((4 / 7) * 100) // Explicit 30D keeps the fixture runs in the approved UTC window.
@@ -165,6 +167,7 @@ describe('run filesystem compatibility and domain semantics', () => {
   })
 
   it('excludes suspended and active lifecycles from success eligibility', async () => {
+    vi.setSystemTime(new Date('2026-07-11T12:00:00.000Z'))
     writeManifest(root, 'states', 'running', {
       charter: 'states',
       kind: 'team',
@@ -183,6 +186,7 @@ describe('run filesystem compatibility and domain semantics', () => {
   })
 
   it('does not cap global statistics or charter aggregations at 100 runs', async () => {
+    vi.setSystemTime(new Date('2026-07-11T12:00:00.000Z'))
     for (let index = 0; index < 105; index++) {
       writeManifest(root, 'large', String(index).padStart(3, '0'), {
         charter: 'large',
@@ -201,6 +205,7 @@ describe('run filesystem compatibility and domain semantics', () => {
     // Explicit 30D includes the repository fixtures as well as the 105-row stress set.
     expect((getStats(30) as Record<string, unknown>).totalRuns).toBe(114)
     expect(getCharterRunCount('large')).toBe(105)
+    vi.useRealTimers()
     const run104Manifest = path.join(root, 'large', '104', 'session', 'manifest.json')
     const laterTime = new Date(Date.now() + 86_400_000)  // 24h from now — always in the future
     fs.utimesSync(run104Manifest, laterTime, laterTime)

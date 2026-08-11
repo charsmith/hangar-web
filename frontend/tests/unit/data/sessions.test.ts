@@ -216,6 +216,24 @@ describe('tree-walk ordering', () => {
 // ─── Entry types ──────────────────────────────────────────────────────────
 
 describe('entry types', () => {
+  it('handles malformed nested and flat message shapes without exposing invalid content', async () => {
+    const file = path.join(root, 'shape-edge-cases.jsonl')
+    fs.writeFileSync(file, [
+      JSON.stringify({ type: 'message', message: { role: 42, content: [] }, timestamp: 1 }),
+      JSON.stringify({ type: 'message', role: 42, content: 'ignored', timestamp: 2 }),
+      JSON.stringify({ type: 'message', role: 'user', content: 42, timestamp: '3' }),
+      JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'unknown' }, { type: 'toolCall', id: 'tool-1', name: 'safe', arguments: [] }] }),
+      JSON.stringify({ type: 'message', role: 'assistant', content: 'not-an-array', timestamp: 4 }),
+      JSON.stringify({ type: 'message', role: 'user', content: [{ type: 'unknown' }, { type: 'text', text: 'valid' }], timestamp: 5 }),
+      JSON.stringify({ type: 'toolResult', content: 'not-an-array', timestamp: '6' }),
+      JSON.stringify({ type: 'custom_message', customType: 'edge', content: 42, details: [], timestamp: 7 }),
+    ].join('\n'))
+    const { parseSessionFile } = await sessions()
+    const result = parseSessionFile(file) as { messages: unknown[]; entryCount: number }
+    expect(result.entryCount).toBe(8)
+    expect(result.messages).toHaveLength(6)
+  })
+
   it('skips entries of type session, model_change, thinking_level_change', async () => {
     const file = path.join(root, 'skipped-types.jsonl')
     fs.writeFileSync(
@@ -616,6 +634,23 @@ describe('getAgentSession', () => {
     fs.mkdirSync(dir, { recursive: true })
     return dir
   }
+
+  it('returns null when resolving the run directory throws an unexpected filesystem error', async () => {
+    vi.doMock('@/lib/data/pathSafety', async () => {
+      const actual = await vi.importActual<typeof import('@/lib/data/pathSafety')>('@/lib/data/pathSafety')
+      return { ...actual, resolveRunDir: () => { throw new Error('disk unavailable') } }
+    })
+    const { getAgentSession } = await sessions()
+    expect(getAgentSession('charter', 'run', 'agent')).toBeNull()
+    vi.doUnmock('@/lib/data/pathSafety')
+  })
+
+  it('returns null when manifest.json contains malformed JSON', async () => {
+    const dir = makeManifestDir('malformed', 'run')
+    fs.writeFileSync(path.join(dir, 'manifest.json'), '{malformed')
+    const { getAgentSession } = await sessions()
+    expect(getAgentSession('malformed', 'run', 'agent')).toBeNull()
+  })
 
   it('returns null when manifest.json does not exist at the expected path', async () => {
     const { getAgentSession } = await sessions()

@@ -2,7 +2,7 @@ import 'server-only'
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { NextRequest, NextResponse } from 'next/server'
-import type { CharterBuilderRequest, RuntimeCapability } from '@/lib/types/runtime'
+import { RUNTIME_BOOTSTRAP_HEADER, RUNTIME_BOOTSTRAP_VALUE, type CharterBuilderRequest, type RuntimeCapability } from '@/lib/types/runtime'
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/
@@ -74,7 +74,8 @@ export function getRuntimeConfig(): RuntimeConfig {
   if (!ENABLED_MODES.has(mode) || (mode === 'dev' && process.env.NODE_ENV === 'production')) return baseConfig('disabled', mode, null, null, null, null, timeoutMs, false)
   const url = runnerUrl(env('CHARTER_BUILDER_RUNNER_URL'))
   const token = canonicalToken(env('RUNNER_CONTROL_TOKEN'))
-  const secret = env('HANGAR_OPERATOR_SESSION_SECRET') ?? null
+  const rawSecret = env('HANGAR_OPERATOR_SESSION_SECRET')
+  const secret = rawSecret && rawSecret.length === 64 ? rawSecret : null
   const rawOrigin = env('HANGAR_PUBLIC_ORIGIN')
   let origin = rawOrigin ?? null
   if (origin !== null) {
@@ -116,11 +117,16 @@ export function hasValidOperatorSession(request: Request, config = getRuntimeCon
   return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
 }
 
+export function hasForwardedIdentityHeaders(request: Request): boolean {
+  return ['x-forwarded-host', 'x-forwarded-proto', 'forwarded'].some((name) => request.headers.has(name))
+}
+
 function actualRequestOrigin(request: Request): string | null {
   try {
     const parsed = new URL(request.url)
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null
     const host = request.headers.get('host') ?? parsed.host
-    if (!host || host.includes('/') || host.includes('\\')) return null
+    if (!host || host.includes('/') || host.includes('\\') || host.includes(' ')) return null
     return new URL(`${parsed.protocol}//${host}/`).origin
   } catch {
     return null
@@ -144,12 +150,13 @@ function configuredLoopbackRequest(request: Request, config: RuntimeConfig): boo
 }
 
 export function canRenderDevBootstrapNavigation(request: Request, config: RuntimeConfig): boolean {
-  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  if (hasForwardedIdentityHeaders(request) || !configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
   return request.headers.get('sec-fetch-mode') === 'navigate' && request.headers.get('sec-fetch-dest') === 'document'
 }
 
 export function canBootstrapDevOperatorSession(request: Request, config: RuntimeConfig): boolean {
-  if (!configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  if (hasForwardedIdentityHeaders(request) || !configuredLoopbackRequest(request, config) || !exactOriginHeader(request, config.publicOrigin as string)) return false
+  if (request.headers.get(RUNTIME_BOOTSTRAP_HEADER) !== RUNTIME_BOOTSTRAP_VALUE) return false
   const origin = request.headers.get('origin')
   const referer = request.headers.get('referer')
   if (origin || referer) return true
@@ -193,6 +200,11 @@ async function jsonBody(response: Response): Promise<unknown | null> {
   try { return await response.json() as unknown } catch { return null }
 }
 
+function projectCapabilityProbe(value: unknown): { runner_ready: boolean } | null {
+  const record = safeObject(value)
+  return record && typeof record.runner_ready === 'boolean' ? { runner_ready: record.runner_ready } : null
+}
+
 async function probe(config: RuntimeConfig): Promise<boolean> {
   if (config.runnerUrl === null || config.token === null) return false
   const url = `${config.runnerUrl}/v1/charter-builder/requests/capability-probe`
@@ -203,8 +215,7 @@ async function probe(config: RuntimeConfig): Promise<boolean> {
     const body = await jsonBody(response)
     if (response.status === 404) return safeObject(body)?.error === 'not_found'
     if (response.status !== 200) return false
-    const dto = projectCharterBuilderRequest(body)
-    return dto?.request_id === 'capability-probe' && dto.runner_ready === true
+    return projectCapabilityProbe(body)?.runner_ready === true
   } catch { return false } finally { clearTimeout(timer) }
 }
 
@@ -212,8 +223,8 @@ export async function getCharterBuilderCapability(request?: Request, options: Ca
   const config = getRuntimeConfig()
   if (config.state === 'disabled') return { available: false, state: 'disabled' }
   if (config.state !== 'configured') return { available: false, state: 'unconfigured' }
-  const navigationGate = request ? canRenderDevBootstrapNavigation(request, config) : false
-  if (options.requireSession !== false && (!request || (!hasValidOperatorSession(request, config) && !canBootstrapDevOperatorSession(request, config) && !navigationGate))) return { available: false, state: 'unconfigured' }
+  if (request && hasForwardedIdentityHeaders(request)) return { available: false, state: 'unconfigured' }
+  if (options.requireSession !== false && (!request || (!hasValidOperatorSession(request, config) && !canBootstrapDevOperatorSession(request, config)))) return { available: false, state: 'unconfigured' }
   const available = await probe(config)
   return available ? { available: true, state: 'available' } : { available: false, state: 'unavailable' }
 }

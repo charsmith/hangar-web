@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TOKEN = Buffer.alloc(32, 9).toString('base64url')
-const SECRET = 's'.repeat(32)
+const SECRET = 's'.repeat(64)
 const ORIGIN = 'http://localhost:3100'
 const RUNNER = 'http://runner.test:4010'
 const dto = { request_id: 'request_1', charter: 'charter-builder', state: 'queued', runner_ready: true }
@@ -33,7 +33,7 @@ function configureDevBootstrap() {
   process.env.HANGAR_DEV_OPERATOR_BOOTSTRAP = 'true'
 }
 function bootstrapRequest(headers: Record<string, string> = {}) {
-  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers })
+  return new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { 'x-hangar-runtime-bootstrap': '1', ...headers } })
 }
 function headers(csrf = 'csrf-value', includeAuth = true, origin: string | null = ORIGIN, referer: string | null = null, sessionValue = session(), cookieCsrf = csrf) {
   const value: Record<string, string> = { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie: `hangar_runtime_csrf=${cookieCsrf}${includeAuth ? `; hangar_operator_session=${sessionValue}` : ''}` }
@@ -93,6 +93,24 @@ describe('charter-builder capability route', () => {
     expect(cookie).not.toMatch(/HttpOnly/i)
   })
 
+  it('does not mark the CSRF cookie Secure when the direct Request URL is HTTP', async () => {
+    configure(); mockProbeAnd()
+    const response = await capability(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`))
+    const cookie = response.headers.get('set-cookie') ?? ''
+    expect(cookie).toMatch(/hangar_runtime_csrf=/)
+    expect(cookie).not.toMatch(/Secure/i)
+  })
+
+  it('fails safely and still returns no-store CSRF capability metadata for a malformed direct Request URL', async () => {
+    configure()
+    const malformed = { url: 'not a URL', headers: new Headers() } as Request
+    const response = await capability(malformed)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('set-cookie')).toMatch(/hangar_runtime_csrf=/)
+  })
+
   it.each(['disabled', 'unconfigured', 'unavailable'] as const)('returns a safe %s capability response without diagnostics', async (state) => {
     if (state === 'disabled') configure(false)
     else if (state === 'unconfigured') configure(true), delete process.env.RUNNER_CONTROL_TOKEN
@@ -102,6 +120,11 @@ describe('charter-builder capability route', () => {
     expect(body).toEqual({ available: false, state })
     expect(JSON.stringify(body)).not.toMatch(/token|runner|secret|down/i)
     expect(response.headers.get('cache-control')).toBe('no-store')
+    const cookie = response.headers.get('set-cookie') ?? ''
+    expect(cookie).toMatch(/hangar_runtime_csrf=/)
+    expect(cookie).toMatch(/Path=\//i)
+    expect(cookie).toMatch(/SameSite=Lax/i)
+    expect(cookie).not.toMatch(/HttpOnly/i)
   })
 })
 
@@ -386,6 +409,56 @@ describe('capability authentication and local bootstrap boundary', () => {
     expect(await response.json()).toEqual({ available: true, state: 'available' })
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(JSON.stringify(response)).not.toMatch(/runner\.test|token|secret|private|local-dev/)
+  })
+
+  it.each([
+    ['x-forwarded-host', ''],
+    ['x-forwarded-proto', 'edge-a, edge-b'],
+    ['forwarded', 'for=127.0.0.1'],
+  ])('rejects %s before a valid session can probe or receive a session cookie', async (name, value) => {
+    configure()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const response = await capability(new NextRequest(`${ORIGIN}/api/v0/runtime/charter-builder/capability`, { headers: { cookie: `hangar_operator_session=${session()}`, [name]: value } }))
+    expect(await response.json()).toEqual({ available: false, state: 'unconfigured' })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(response.headers.get('set-cookie')).toMatch(/hangar_runtime_csrf=/)
+    expect(response.headers.get('set-cookie')).not.toMatch(/hangar_operator_session=/)
+  })
+
+  it.each([
+    [{ runner_ready: true }, { available: true, state: 'available' }],
+    [{ runner_ready: false }, { available: false, state: 'unavailable' }],
+    [{ runner_ready: true, extra: 'private' }, { available: true, state: 'available' }],
+    [{ runner_ready: 'yes' }, { available: false, state: 'unavailable' }],
+  ] as const)('uses only the private runner readiness shape %j', async (body, expected) => {
+    configure()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const response = await capability(authenticatedCapabilityRequest())
+    expect(await response.json()).toEqual(expected)
+  })
+
+  it.each([
+    [404, { error: 'not_found' }, true],
+    [404, { error: 'wrong' }, false],
+    [404, 'not json', false],
+  ] as const)('keeps only valid HTTP 404 not_found probe semantics (%s)', async (statusCode, body, available) => {
+    configure()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status: statusCode, headers: { 'content-type': typeof body === 'string' ? 'text/plain' : 'application/json' } })))
+    const response = await capability(authenticatedCapabilityRequest())
+    expect((await response.json()).available).toBe(available)
+  })
+
+  it('sets a browser-readable CSRF cookie for failed bootstrap without issuing an operator session', async () => {
+    configureDevBootstrap()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ runner_ready: false }), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const response = await capability(bootstrapRequest({ origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors' }))
+    expect(await response.json()).toEqual({ available: false, state: 'unavailable' })
+    const cookie = response.headers.get('set-cookie') ?? ''
+    expect(cookie).toMatch(/hangar_runtime_csrf=/)
+    expect(cookie).not.toMatch(/hangar_operator_session=/)
+    expect(cookie).not.toMatch(/RUNNER_CONTROL_TOKEN|HANGAR_OPERATOR_SESSION_SECRET|runner\.test/i)
+    expect(response.headers.get('cache-control')).toBe('no-store')
   })
 
   it('allows a launch after browser-like bootstrap using the signed cookie, while no-cookie launch remains unauthorized', async () => {

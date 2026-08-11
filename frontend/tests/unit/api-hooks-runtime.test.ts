@@ -1,5 +1,6 @@
 import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RUNTIME_BOOTSTRAP_HEADER, RUNTIME_BOOTSTRAP_VALUE } from '@/lib/types/runtime'
 
 const swr = vi.hoisted(() => vi.fn())
 vi.mock('swr', () => ({ default: swr }))
@@ -24,6 +25,51 @@ describe('charter-builder client hooks and same-origin helpers', () => {
     await expect(fetcher('/api/v0/runtime/charter-builder/capability')).rejects.toMatchObject({ status: 503, message: 'unavailable' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private detail', { status: 502, statusText: 'Bad Gateway' })))
     await expect(fetcher('/api/v0/runtime/charter-builder/capability')).rejects.toMatchObject({ status: 502, message: 'private detail' })
+  })
+
+  it('defines and sends the exact bootstrap marker with same-origin credentials', async () => {
+    expect(RUNTIME_BOOTSTRAP_HEADER).toBe('x-hangar-runtime-bootstrap')
+    expect(RUNTIME_BOOTSTRAP_VALUE).toBe('1')
+    const { useCharterBuilderCapability } = await hooks()
+    renderHook(() => useCharterBuilderCapability())
+    const fetcher = swr.mock.calls[0][1] as (url: string) => Promise<unknown>
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ available: false, state: 'unconfigured' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    await fetcher('/api/v0/runtime/charter-builder/capability')
+    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/capability', {
+      credentials: 'same-origin',
+      headers: { [RUNTIME_BOOTSTRAP_HEADER]: RUNTIME_BOOTSTRAP_VALUE },
+    })
+  })
+
+  it('returns parsed JSON on the successful fetcherWithInit path', async () => {
+    const { fetcherWithInit } = await hooks()
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ available: true, state: 'available' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(fetcherWithInit('/api/v0/runtime/charter-builder/capability', { credentials: 'same-origin' })).resolves.toEqual({ available: true, state: 'available' })
+    expect(fetch).toHaveBeenCalledWith('/api/v0/runtime/charter-builder/capability', { credentials: 'same-origin' })
+  })
+
+  it('covers successful and fallback client hook branches without contacting a runner', async () => {
+    const { ApiError, fetcherWithInit, useAgentDetail, useCharterDetail, useCharterStepStats, useRunCommits, useRunDetail } = await hooks()
+    const failingFetch = vi.fn().mockResolvedValue({ ok: false, status: 502, statusText: 'Bad Gateway', text: () => Promise.reject(new Error('body unavailable')), headers: new Headers() })
+    vi.stubGlobal('fetch', failingFetch)
+    await expect(fetcherWithInit('/api/v0/runtime/charter-builder/capability', { credentials: 'same-origin' })).rejects.toMatchObject({ status: 502, message: 'Bad Gateway' })
+
+    renderHook(() => useRunDetail('', ''))
+    const detailConfig = swr.mock.calls.at(-1)?.[2] as { shouldRetryOnError: (error: Error) => boolean }
+    expect(detailConfig.shouldRetryOnError(new ApiError(404, 'missing'))).toBe(true)
+    expect(detailConfig.shouldRetryOnError(new ApiError(500, 'failed'))).toBe(false)
+    renderHook(() => useCharterDetail(''))
+    renderHook(() => useAgentDetail('agent', true))
+    renderHook(() => useCharterStepStats('stats'))
+    renderHook(() => useRunCommits('charter', 'run', false, { page: 1 }, { dedupingInterval: 10 }))
+    const genericFetcher = swr.mock.calls.at(-1)?.[1] as (url: string) => Promise<unknown>
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 })))
+    await expect(genericFetcher('/api/v0/stats')).resolves.toEqual({ ok: true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500, statusText: 'Internal Server Error', text: () => Promise.reject(new Error('body unavailable')), headers: new Headers() }))
+    await expect(genericFetcher('/api/v0/stats')).rejects.toMatchObject({ status: 500, message: 'Internal Server Error' })
+    expect(swr).toHaveBeenCalled()
   })
 
   it.each(['', 'short7', 'a/bad', 'a'.repeat(129)])('uses a null status key for invalid request ID %j', async (id) => {
