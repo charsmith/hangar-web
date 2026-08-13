@@ -53,6 +53,7 @@ function AssistantMessage({ message, showThinking, thinkingExpandedGlobal }: {
       <div className="flex-1 min-w-0 space-y-2">
         {message.content.map((block, i) => {
           if (block.type === 'thinking') {
+            if (block.thinking.trim().length === 0) return null
             return (
               <ThinkingBlock
                 key={i}

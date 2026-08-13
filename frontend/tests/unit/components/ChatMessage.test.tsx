@@ -185,6 +185,73 @@ describe('ChatMessage', () => {
 
   // ─── ThinkingBlock aria-based tests (new implementation) ───────────────────
 
+  const suppressedThinkingCases: Array<{
+    label: string
+    thinking: string
+    showThinking: boolean
+  }> = [
+    {
+      label: 'suppresses Thinking UI for empty content when showThinking=false',
+      thinking: '',
+      showThinking: false,
+    },
+    {
+      label: 'suppresses Thinking UI for empty content when showThinking=true',
+      thinking: '',
+      showThinking: true,
+    },
+    {
+      label: 'suppresses Thinking UI for whitespace-only content when showThinking=false',
+      thinking: ' \t\n  ',
+      showThinking: false,
+    },
+    {
+      label: 'suppresses Thinking UI for whitespace-only content when showThinking=true',
+      thinking: ' \t\n  ',
+      showThinking: true,
+    },
+  ]
+
+  it.each(suppressedThinkingCases)('$label', ({ thinking, showThinking }) => {
+    const message: ParsedAssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking }],
+      timestamp: 2000,
+    }
+
+    render(
+      <ChatMessage
+        message={message as ParsedMessage}
+        showThinking={showThinking}
+        thinkingExpandedGlobal={true}
+      />
+    )
+
+    expect(screen.queryByText(/Thinking/i)).not.toBeInTheDocument()
+    expect(document.querySelector('details')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /thinking/i })).not.toBeInTheDocument()
+  })
+
+  it('preserves exact substantive thinking content including surrounding whitespace', () => {
+    const thinking = '\n  substantive reasoning  \t\n'
+    const message: ParsedAssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking }],
+      timestamp: 2000,
+    }
+
+    render(
+      <ChatMessage message={message as ParsedMessage} showThinking={true} thinkingExpandedGlobal={true} />
+    )
+
+    const button = screen.getByRole('button', { name: /thinking/i })
+    const contentId = button.getAttribute('aria-controls')
+    expect(contentId).not.toBeNull()
+    const pre = document.getElementById(contentId ?? '')
+    expect(pre?.tagName).toBe('PRE')
+    expect(pre?.textContent).toBe(thinking)
+  })
+
   it('thinking block wrapper is not rendered when showThinking=false', () => {
     const message: ParsedAssistantMessage = {
       role: 'assistant',
