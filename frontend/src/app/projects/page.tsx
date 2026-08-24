@@ -6,6 +6,7 @@ import { FolderKanban, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useProjects } from '@/lib/api'
 import { SkeletonCard } from '@/components/ui/SkeletonCard'
 import type { ProjectSummary } from '@/lib/types/run'
+import { formatCost } from '@/lib/utils'
 
 export function ProjectCard({ project }: { project: ProjectSummary }) {
   const label = project.project ?? 'Unassigned'
@@ -20,6 +21,7 @@ export function ProjectCard({ project }: { project: ProjectSummary }) {
         <span>{project.runCount} run{project.runCount === 1 ? '' : 's'}</span>
         <span>{project.activeRuns} active</span>
         <span>{project.successRate.toFixed(0)}% success</span>
+        <span>{formatCost(project.totalCost)} total cost</span>
         {project.lastRun && <span>Last {new Date(project.lastRun).toLocaleDateString()}</span>}
       </div>
     </Link>

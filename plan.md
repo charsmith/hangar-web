@@ -1,575 +1,365 @@
-# LOCAL-DEV-BOOTSTRAP-AUTH-PLAN
+# PROJECT_TOTAL_COST_PLAN
 
-## CLAIMS
+## 1. Goal
 
-- **C1 — This is a pure Next.js frontend task; no Python/FastAPI service, Pydantic model, `uv`, or backend dependency is required.** | **EVIDENCE / SOURCE:** `CLAUDE.md`, `frontend/package.json`, and `frontend/tsconfig.json`. | **CONFIDENCE:** high — the project is a filesystem-backed Next.js App Router application.
-- **C2 — Existing runtime controls already provide the server-side fixed-runner proxy, signed operator-session validation, CSRF, same-origin checks, strict task/idempotency/request-ID validation, cancellation-only DELETE, timeout handling, and safe DTO projection.** | **EVIDENCE / SOURCE:** `frontend/src/lib/runtime/charterBuilder.ts`, runtime API routes, and tests under `frontend/tests/unit/api/`; implementation originates at `a6912d4`. | **CONFIDENCE:** high — these protections are present and must remain intact.
-- **C3 — The smallest safe local-development change is an explicitly opted-in loopback-only dev session bootstrap, not a general authentication bypass.** | **EVIDENCE / SOURCE:** the task requires local operation without manual external identity provisioning while requiring strong separation for operator mode. | **CONFIDENCE:** high — a server-signed local cookie permits existing mutation routes to continue requiring a valid session.
-- **C4 — Top-level navigation and capability-session provisioning require different browser proofs.** | **EVIDENCE / SOURCE:** normal browser document navigation may omit `Origin`, while a same-origin capability fetch can provide an exact `Referer`, `Sec-Fetch-Site: same-origin`, or an `Origin` header. | **CONFIDENCE:** high — treating navigation and API fetch as identical would make the localhost workflow unreachable.
-- **C5 — The server gate must use the actual incoming host and request metadata, not synthesize its request URL from `HANGAR_PUBLIC_ORIGIN`.** | **EVIDENCE / SOURCE:** current `CharterBuilderLaunchGate.tsx` constructs a request using the configured public origin, which can incorrectly evaluate an unsafe incoming host as loopback. | **CONFIDENCE:** high — actual host/origin/referer/cookie values are required for correct gating.
-- **C6 — The direct Compose workflow must use the actual `Host` and direct request protocol; untrusted `x-forwarded-host` and `x-forwarded-proto` must not override them.** | **EVIDENCE / SOURCE:** no trusted ingress configuration exists in hangar-web, and the requested workflow directly publishes the browser origin on localhost port 4000. | **CONFIDENCE:** high — accepting attacker-controlled forwarded headers would allow host/origin confusion.
-- **C7 — The capability endpoint must not be universally unauthenticated.** | **EVIDENCE / SOURCE:** current capability route always requests `requireSession: false`; the required behavior is that anonymous operator and bootstrap-disabled dev requests do not probe. | **CONFIDENCE:** high — only a valid operator session or eligible explicit dev bootstrap may authorize probing.
-- **C8 — Loopback matching must accept exactly `localhost`, `127.0.0.1`, and `::1`, including bracketed IPv6 URL syntax, while rejecting lookalikes such as `localhost.evil.example`.** | **EVIDENCE / SOURCE:** critic requirement and origin security boundary. | **CONFIDENCE:** high — normalized exact equality prevents suffix/prefix bypasses.
-- **C9 — `RUNNER_CONTROL_TOKEN` remains server/container-only and must never appear in browser-safe types, client code, public JSON, cookies, or `NEXT_PUBLIC_*` variables.** | **EVIDENCE / SOURCE:** existing token-security tests and server-only runtime module. | **CONFIDENCE:** high — this is an explicit task requirement.
-- **C10 — No compose file or repository other than hangar-web may be edited.** | **EVIDENCE / SOURCE:** task explicitly requires documenting the uber-hangar environment contract without compose edits. | **CONFIDENCE:** high — the implementation allowlist must exclude `docker-compose.yml`, uber-hangar, and all other repositories.
-- **C11 — Completion requires a separate clean hangar-web-only commit gate with the final source SHA reported.** | **EVIDENCE / SOURCE:** critic requirement. | **CONFIDENCE:** high — this is an acceptance criterion, not an open question.
-- **C12 — No real runner E2E claim is appropriate.** | **EVIDENCE / SOURCE:** coordinator task defers runner E2E to a later cross-repository gate. | **CONFIDENCE:** high — tests should mock runner responses and validate the proxy/security boundary only.
+Enhance `http://localhost:3100/projects` so every project card displays the aggregate cost incurred by that project’s runs. The UI will show one concise total, formatted with the existing cost formatter, with no token/member/model breakdown or tooltip.
 
-## PLAN
+This is a **pure Next.js filesystem-backed application**. There is no Python/FastAPI service, database, Pydantic model, `/health` endpoint, or Docker Compose addition required.
 
-### Scope and implementation strategy
+## 2. Existing Architecture and Evidence
 
-Implement a narrowly scoped local bootstrap in hangar-web only:
+- `frontend/src/app/projects/page.tsx`
+  - Client component using `useProjects`.
+  - Exports `ProjectCard`.
+  - Displays run count, active count, success rate, and last-run date.
+- `frontend/src/app/api/v0/projects/route.ts`
+  - Force-dynamic App Router route.
+  - Validates pagination and returns `listProjectsPage(...)` directly.
+- `frontend/src/lib/api.ts`
+  - `useProjects` fetches `PaginatedResponse<ProjectSummary>` through SWR.
+  - Uses the existing non-polling `collectionConfig`.
+- `frontend/src/lib/types/run.ts`
+  - Defines `ProjectSummary`; it currently has no cost field.
+  - `RunSummary` already exposes canonical terminal `cost: number | null` and optional active `liveCost?: number`.
+- `frontend/src/lib/data/runs.ts`
+  - Is marked `server-only`.
+  - `getRunSnapshot()` materializes one `RunSummary` per valid run-artifact directory.
+  - `toSummary()` centralizes team/chain cost semantics.
+  - Active teams expose observed session/member cost as `liveCost`, with `cost` set to `null`.
+  - Terminal teams/chains expose canonical cost in `cost`.
+  - Failed/killed team summaries can use observed session cost as canonical `cost`.
+  - `listProjectsPage()` already groups the shared snapshot by normalized project and is therefore the correct integration point.
+- `frontend/src/lib/utils.ts`
+  - `formatCost(number)` implements the existing `$0.00`, `<$0.01`, and two-decimal formatting convention.
+- `frontend/src/components/ui/CostDisplay.tsx`
+  - Also uses `formatCost`, but supports live labels and optional usage tooltips. Those extra semantics are not needed for a project aggregate.
+- Existing tests:
+  - `frontend/tests/unit/data/projects.test.ts`
+  - `frontend/tests/unit/components/ProjectGroupingPages.test.tsx`
+  - `frontend/tests/unit/api/project-routes.test.ts`
+  - `frontend/tests/unit/api-project-hooks.test.tsx`
+  - `frontend/tests/unit/data/live-cost.test.ts`
+  - `frontend/tests/unit/utils.test.ts`
 
-1. Add `HANGAR_DEV_OPERATOR_BOOTSTRAP`, defaulting to `false`.
-2. Parse it as enabled only when its value is exactly `"true"`.
-3. Fail closed in production when dev mode is requested.
-4. Validate bootstrap configuration as loopback-only.
-5. Use actual incoming request metadata in the server gate.
-6. Keep top-level document navigation gating feasible when the browser omits `Origin`.
-7. Require a browser-feasible same-origin proof for session bootstrap through the capability endpoint.
-8. Permit capability probing without an existing session only for an eligible explicit local-dev bootstrap request.
-9. For all other callers, require a valid signed operator session before probing.
-10. Provision a signed HttpOnly operator cookie only for an eligible local-dev capability request.
-11. Leave launch, status, and cancellation routes requiring `hasValidOperatorSession()`.
-12. Preserve all current CSRF, origin, validation, DTO, token-isolation, and cancellation behavior.
+The repository declares Yarn 1.22.22 in `frontend/package.json`, strict TypeScript in `frontend/tsconfig.json`, Vitest/Testing Library, and Next.js App Router. Although project orientation calls the stack Next.js 15, the checked-in package currently pins `next`/`eslint-config-next` to `16.2.11`; implementation should follow the checked-in APIs without attempting a framework change.
 
-### Browser-proof policy
+## 3. Aggregate Cost Contract
 
-The implementation must distinguish these request classes.
-
-#### Top-level document navigation
-
-A page navigation to `/` or `/runs` may omit `Origin`. The server gate may render a bootstrap-capable component when all of the following hold:
-
-- the actual request URL/Host is an exact configured loopback origin;
-- `Origin`, if supplied, exactly matches the configured public origin;
-- `Referer`, if supplied, has the exact configured public origin;
-- no unsafe/mismatched Referer is present;
-- the request has navigation semantics:
-  - `Sec-Fetch-Mode: navigate` and
-  - `Sec-Fetch-Dest: document`;
-- or the deployment’s direct navigation request has equivalent trusted navigation metadata.
-
-A missing `Origin` alone must not make a safe direct localhost document navigation unreachable. The gate does not set cookies; it only performs server-side capability gating and emits the client component when the fixed runner is available.
-
-#### Capability-session bootstrap fetch
-
-The capability GET is a same-origin API fetch. Sessionless bootstrap requires:
-
-- actual request Host/URL exactly matches the configured loopback public origin;
-- no forwarded host/protocol override is accepted;
-- if `Origin` is present, it exactly matches the configured public origin;
-- if `Referer` is present, its origin exactly matches the configured public origin;
-- an unsafe Referer always rejects bootstrap, even if another header appears favorable;
-- when `Origin` is absent, the request must provide either:
-  - an exact same-origin `Referer`; or
-  - `Sec-Fetch-Site: same-origin` with a same-origin fetch mode;
-- a request with neither Origin, exact Referer, nor same-origin fetch metadata is not eligible for sessionless bootstrap.
-
-This is browser-feasible because a capability fetch from the rendered localhost page normally carries an exact Referer or same-origin fetch metadata. The tests must include a successful browser-like request with no `Origin` but exact `Referer`.
-
-#### State-changing requests
-
-- Launch POST requires an exact `Origin` header through the existing `sameOrigin(request, config, true)` behavior, plus CSRF.
-- Cancellation DELETE requires an exact `Origin` header, plus CSRF.
-- Status GET does not require an Origin when none is supplied, but rejects any supplied mismatched Origin or unsafe Referer under existing same-origin rules.
-
-### Files to create
-
-#### `docs/local-development.md`
-
-Document the exact environment contract uber-hangar’s Compose configuration must pass to the hangar-web container:
-
-```dotenv
-RUNNER_CONTROL_MODE=dev
-HANGAR_DEV_OPERATOR_BOOTSTRAP=true
-CHARTER_BUILDER_RUNNER_URL=http://<runner-service>:<runner-port>
-RUNNER_CONTROL_TOKEN=<canonical unpadded base64url token for at least 32 random bytes>
-HANGAR_OPERATOR_SESSION_SECRET=<random local HMAC signing secret>
-HANGAR_PUBLIC_ORIGIN=http://localhost:4000
-HANGAR_RUNTIME_TIMEOUT_MS=1000
-```
-
-The document must state:
-
-- The browser-visible hangar-web origin is `http://localhost:4000`.
-- `HANGAR_PUBLIC_ORIGIN` must exactly match that origin, including port.
-- `CHARTER_BUILDER_RUNNER_URL` is a container-reachable server URL and is never sent to the browser.
-- `RUNNER_CONTROL_TOKEN` is server/container-only and must not use a `NEXT_PUBLIC_*` name.
-- `HANGAR_OPERATOR_SESSION_SECRET` is required to sign the local bootstrap session.
-- `HANGAR_DEV_OPERATOR_BOOTSTRAP=true` is explicit local-only opt-in.
-- The flag is ignored in operator mode and rejected in production.
-- `RUNNER_CONTROL_MODE=operator` still requires a separately provisioned valid signed `hangar_operator_session`.
-- Direct Compose uses the actual Host `localhost:4000`; forwarded host/protocol headers are not part of the trust contract.
-- Missing/invalid configuration or an unavailable runner leaves runtime controls absent and the read-only UI unchanged.
-- No compose file is changed by this task; uber-hangar owns environment wiring.
-- The implementation does not claim real runner E2E.
-
-### Files to modify
-
-#### `.env.example`
-
-Add the new safe default:
-
-```dotenv
-# Explicit opt-in for loopback-only local operator-session bootstrap.
-# Ignored outside dev mode and rejected by production processes.
-HANGAR_DEV_OPERATOR_BOOTSTRAP=false
-```
-
-Update comments to distinguish standalone hangar-web’s usual port from the uber-hangar integration origin. Preserve disabled mode as the default.
-
-Do not add any public token variable and do not modify a compose file.
-
-#### `frontend/src/lib/runtime/charterBuilder.ts`
-
-Extend the server-only `RuntimeConfig` interface:
+Add the required field:
 
 ```ts
-export interface RuntimeConfig {
-  state: RuntimeConfigState
-  mode: string
-  runnerUrl: string | null
-  token: string | null
-  sessionSecret: string | null
-  publicOrigin: string | null
-  timeoutMs: number
-  devOperatorBootstrap: boolean
+export interface ProjectSummary {
+  project: string | null
+  runCount: number
+  activeRuns: number
+  successRate: number
+  totalCost: number
+  lastRun?: string
 }
 ```
 
-Add explicit server-only helpers:
+`totalCost` semantics:
+
+1. Aggregate all valid collected run records assigned to the project, including the `null`/Unassigned group.
+2. For each run, select exactly one canonical amount:
+   - Prefer `run.liveCost` when present, because it is the current observed amount for an active team.
+   - Otherwise use `run.cost`.
+3. Include the selected amount only when it is a finite, non-negative number.
+4. Treat absent, `null`, malformed, negative, or non-finite selected values as zero.
+5. Preserve an authoritative numeric zero as zero.
+6. Do not round during aggregation; retain the numeric sum and round only through `formatCost` in the UI.
+7. Do not separately sum:
+   - `usage.total_cost`,
+   - `usage.per_agent`,
+   - member session JSONL entries,
+   - chain step costs,
+   - output/input files.
+
+Those sources are already reconciled by `toSummary()` and `observedTeamCost()`. Re-reading or summing them in project aggregation would risk double counting. A completed team with both total and per-agent usage contributes only its canonical `run.cost`; an active team contributes only `run.liveCost`; a chain contributes only its top-level canonical cost.
+
+Each valid artifact directory produces one `CollectedRun` in `collectRunSnapshot()`. Grouping `record.summary` once therefore also avoids counting the same run through both current `session/manifest.json` and legacy root `manifest.json`; `readRunManifest()` already selects one manifest representation.
+
+## 4. Files to Modify
+
+No new source files, test files, dependencies, API routes, or components are required.
+
+### 4.1 `frontend/src/lib/types/run.ts`
+
+Modify `ProjectSummary`:
+
+- Add required `totalCost: number`.
+- Keep it as a number rather than a formatted string so the API remains presentation-independent.
+- Do not add cost-breakdown fields.
+
+### 4.2 `frontend/src/lib/data/runs.ts`
+
+Modify project aggregation around `listProjectsPage()`:
+
+- Add a small typed internal helper, or equivalent inline logic, operating on:
 
 ```ts
-export function canBootstrapDevOperatorSession(
-  request: Request,
-  config: RuntimeConfig,
-): boolean
-
-export function canRenderDevBootstrapNavigation(
-  request: Request,
-  config: RuntimeConfig,
-): boolean
-
-export function provisionDevOperatorSession(
-  response: NextResponse,
-  request: Request,
-  config: RuntimeConfig,
-): void
+Pick<RunSummary, 'cost' | 'liveCost'>
 ```
 
-##### Configuration rules
+- The helper should choose `liveCost ?? cost`, validate `typeof value === 'number'`, `Number.isFinite(value)`, and `value >= 0`, and return zero otherwise.
+- In `listProjectsPage()`, reduce each group’s `RunSummary[]` into `totalCost`.
+- Include `totalCost` in every `ProjectSummary`, including Unassigned and groups with no usable cost.
+- Continue deriving the data from `getRunSnapshot().records`; do not perform another filesystem traversal.
+- Preserve current grouping, sorting, pagination, defensive cloning, activity count, success-rate, and latest-run behavior.
 
-- Parse `HANGAR_DEV_OPERATOR_BOOTSTRAP` with exact equality to `"true"`.
-- Unknown modes remain disabled.
-- `RUNNER_CONTROL_MODE=dev` with `NODE_ENV=production` returns disabled.
-- Operator mode ignores the bootstrap flag completely.
-- Bootstrap requires a valid absolute root `HANGAR_PUBLIC_ORIGIN`.
-- When bootstrap is enabled, the public-origin hostname must normalize to exactly:
-  - `localhost`;
-  - `127.0.0.1`; or
-  - `::1`.
-- Accept `http://[::1]:4000` and equivalent bracketed IPv6 syntax.
-- Reject `localhost.evil.example`, `127.0.0.1.evil.example`, `evil-localhost`, private LAN names, and all other lookalikes.
-- Normalize hostnames using URL parsing, lowercase comparison, and bracket removal for IPv6 before comparing to `::1`.
-- Do not use suffix or prefix matching.
-- Preserve current URL, token, session-secret, public-origin, and timeout validation.
-- Bootstrap-enabled dev configuration with missing, invalid, non-loopback, credential-bearing, query-bearing, fragment-bearing, or non-root public origin is unconfigured.
-
-##### Direct request and forwarded-header policy
-
-For the direct Compose workflow:
-
-- Use the actual `Host` header and actual request protocol.
-- Do not allow `x-forwarded-host` or `x-forwarded-proto` to replace the actual host/protocol.
-- If the server-side gate cannot obtain a trustworthy actual host/protocol, fail closed.
-- A forwarded header may be ignored, but it must never cause an evil actual Host to become eligible.
-- No trusted proxy configuration is introduced for this task.
-- Route handlers should continue using their actual `Request.url`; they must not construct runner or public URLs from browser-controlled values.
-
-##### Eligibility helpers
-
-`canRenderDevBootstrapNavigation()` is for the server gate only. It must:
-
-- require configured dev mode and explicit bootstrap;
-- reject production;
-- require actual Host/protocol to match the configured loopback public origin;
-- reject mismatched supplied Origin;
-- reject unsafe supplied Referer;
-- accept missing Origin for top-level navigation when navigation metadata is present;
-- accept an exact same-origin Referer when present;
-- reject non-loopback actual hosts even if forged forwarded headers claim localhost.
-
-`canBootstrapDevOperatorSession()` is for the capability API. It must:
-
-- require configured dev mode and explicit bootstrap;
-- reject production;
-- require actual Host/protocol to match the configured loopback public origin;
-- reject mismatched supplied Origin;
-- reject unsafe supplied Referer;
-- accept exact Origin with same-origin fetch semantics;
-- accept missing Origin with exact same-origin Referer;
-- accept missing Origin and Referer only with `Sec-Fetch-Site: same-origin` and valid same-origin fetch metadata;
-- reject missing all same-origin proof;
-- reject forged forwarded headers;
-- never use the configured public origin as a substitute for actual request Host.
-
-##### Session provisioning
-
-- Sign a fixed identity such as `local-dev` using the existing HMAC-SHA256 session format and `HANGAR_OPERATOR_SESSION_SECRET`.
-- Do not accept identity, signature, or session values from browser input.
-- Set `hangar_operator_session` as:
-  - `HttpOnly`;
-  - `SameSite=Lax`;
-  - `Path=/`;
-  - `Secure` when the actual request is HTTPS;
-  - bounded short lifetime, such as `Max-Age=3600`.
-- Preserve an existing valid session instead of replacing it.
-- Never provision in operator mode, production, disabled/unconfigured mode, bootstrap-disabled dev mode, non-loopback mode, missing same-origin fetch proof, unsafe-Referer mode, or mismatched-origin mode.
-- Keep `hangar_runtime_csrf` separate and browser-readable.
-- Do not return identity, signature, token, secret, or runtime config in JSON or non-cookie response fields.
-
-##### Existing security behavior to preserve
-
-Keep unchanged:
-
-- `hasValidOperatorSession`;
-- `sameOrigin`;
-- `csrfValid`;
-- exact JSON task parsing;
-- NUL and UTF-8 byte-size limits;
-- idempotency-key grammar;
-- request-ID grammar and path construction;
-- fixed runner URL;
-- server-side bearer authorization;
-- timeout and failure mapping;
-- strict public DTO projection;
-- cancellation-only DELETE.
-
-#### `frontend/src/app/api/v0/runtime/charter-builder/capability/route.ts`
-
-Refactor the route to compute complete caller eligibility before probing:
-
-1. Read `config = getRuntimeConfig()`.
-2. Evaluate `hasValidOperatorSession(request, config)`.
-3. Evaluate `canBootstrapDevOperatorSession(request, config)`.
-4. Permit probing only when:
-   - a valid operator session exists; or
-   - the request is an eligible explicit local-dev bootstrap request.
-5. If neither condition holds, return a safe non-probing capability response, such as `{ available: false, state: "unconfigured" }`, and do not set a bootstrap session cookie.
-6. For a valid operator session, probe with session-required semantics.
-7. For an eligible dev bootstrap request, probe without an existing session.
-8. Set the bootstrap session cookie only for the eligible dev bootstrap path, preferably only when capability is available.
-9. Continue setting the CSRF cookie according to the existing contract.
-10. Continue returning only the safe capability DTO and `Cache-Control: no-store`.
-
-Required behavior:
-
-- Anonymous operator capability does not probe.
-- Anonymous dev with bootstrap disabled does not probe.
-- A valid operator session receives capability probing.
-- Only eligible explicit dev bootstrap probes without a session and can receive a bootstrap cookie.
-- Missing Origin with no exact Referer/fetch proof does not probe or set a bootstrap cookie.
-- Missing Origin with an exact same-origin Referer is a valid browser-like bootstrap request.
-- Unsafe Referer, mismatched origin, non-loopback URL, disabled bootstrap, production, and operator mode do not receive a bootstrap cookie.
-- Rejected anonymous cases do not probe the runner.
-
-#### `frontend/src/components/runtime/CharterBuilderLaunchGate.tsx`
-
-Keep this as a Server Component and remove construction from `HANGAR_PUBLIC_ORIGIN`.
-
-Use `headers()` from `next/headers` to obtain actual incoming metadata:
-
-- `host`;
-- actual protocol metadata available to the direct request;
-- `origin`;
-- `referer`;
-- `cookie`;
-- navigation metadata such as `sec-fetch-mode` and `sec-fetch-dest`;
-- same-origin fetch metadata such as `sec-fetch-site`.
-
-Construct the internal gate request only from the actual Host/protocol and copied incoming headers. Do not use `HANGAR_PUBLIC_ORIGIN` as the request URL. Do not let `x-forwarded-host` or `x-forwarded-proto` override the actual Host/protocol. If a trustworthy direct host/protocol cannot be built, return `null`.
-
-Gate behavior:
-
-- Disabled/unconfigured configuration returns `null`.
-- Actual non-loopback host returns `null`.
-- `localhost.evil.example` and other lookalikes return `null`.
-- Mismatched supplied Origin returns `null`.
-- Unsafe Referer returns `null`.
-- Safe top-level localhost navigation without Origin may render a bootstrap-capable client boundary.
-- Operator mode requires a valid session.
-- Dev mode with bootstrap disabled requires a valid session.
-- Explicit eligible dev navigation may perform a sessionless server capability probe.
-- Only available fixed-runner capability emits `<CharterBuilderLaunch capabilityAvailable />`.
-- No runtime config or secrets are passed to the client.
-
-Existing Suspense and skeleton behavior in `frontend/src/app/page.tsx` and `frontend/src/app/runs/page.tsx` remains unchanged.
-
-#### `frontend/tests/unit/data/charter-builder-runtime.test.ts`
-
-Extend environment save/restore helpers to include:
-
-- `HANGAR_DEV_OPERATOR_BOOTSTRAP`;
-- `NODE_ENV`.
-
-Add configuration, normalization, and eligibility tests below.
-
-#### `frontend/tests/unit/api/charter-builder-runtime-routes.test.ts`
-
-Add capability authentication, browser-like bootstrap success, bootstrap rejection, cookie, and no-probe tests below.
-
-#### `frontend/tests/unit/api/charter-builder-token-security.test.ts`
-
-Add bootstrap-cookie non-exposure and source-inspection assertions while preserving fixed-runner bearer-token tests.
-
-#### `frontend/tests/unit/components/CharterBuilderLaunchGate.test.tsx`
-
-Mock `next/headers.headers()` and test actual Host/protocol/Origin/Referer/navigation metadata construction and gating. Retain cookie and capability mocks.
-
-No new client component is required. `CharterBuilderLaunch` retains:
+Suggested internal shape:
 
 ```ts
-interface CharterBuilderLaunchProps {
-  capabilityAvailable: boolean
+function projectRunCost(
+  run: Pick<RunSummary, 'cost' | 'liveCost'>,
+): number
+```
+
+No `any` should be introduced in production code.
+
+### 4.3 `frontend/src/app/projects/page.tsx`
+
+Modify the client page/card:
+
+- Import `formatCost` from `@/lib/utils`.
+- Optionally replace the inline prop annotation with an explicit local interface:
+
+```ts
+interface ProjectCardProps {
+  project: ProjectSummary
 }
 ```
 
-### Dependency changes
+- Render a concise stat such as:
 
-None. Use Yarn/Corepack. Do not add packages.
-
-## Component/API design and boundaries
-
-### Server-only runtime configuration
-
-`RuntimeConfig` remains private to `frontend/src/lib/runtime/charterBuilder.ts` and may contain URL, token, secret, origin, timeout, and bootstrap fields.
-
-It must not be imported by:
-
-- `frontend/src/lib/api.ts`;
-- client components;
-- browser-safe type modules.
-
-### Browser-safe runtime types
-
-`frontend/src/lib/types/runtime.ts` remains limited to:
-
-```ts
-export interface RuntimeCapability {
-  available: boolean
-  state: RuntimeCapabilityState
-}
-
-export interface CharterBuilderRequest {
-  request_id: string
-  charter: 'charter-builder'
-  state: RuntimeRequestState
-  runner_ready: boolean
-}
+```tsx
+<span>{formatCost(project.totalCost)} total cost</span>
 ```
 
-No environment names, URLs, secrets, identity, cookie signatures, or bootstrap configuration may be added.
+- Place it in the existing metadata grid near run count/active count so it is visible without expanding the card.
+- Retain existing link behavior, accessible project label, and responsive grid.
+- Do not pass usage data or use a breakdown tooltip.
+- Do not label the aggregate as “live”; the value is a project total that may include both terminal canonical costs and currently observed active costs.
+- Keep existing skeleton/error/empty/pagination behavior unchanged.
 
-### Client flow
+Using `formatCost` directly is preferable to `CostDisplay` here because the requested surface is a single aggregate with no live annotation or breakdown behavior.
 
-`frontend/src/lib/api.ts` remains same-origin only:
+### 4.4 `frontend/tests/unit/data/projects.test.ts`
 
-- SWR fetches the capability route.
-- The capability route provisions CSRF and an eligible dev session cookie.
-- Launch sends only `{ task }`, CSRF, idempotency key, and same-origin credentials.
-- Status polling uses a validated request ID.
-- Cancellation uses DELETE with no body and CSRF.
-- The client never contacts the runner directly.
+Add failing data-layer tests before implementation and update relevant expectations to account for required `totalCost`.
 
-## Data flow
+Production behavior to test:
 
-1. The dashboard or runs page invokes the server-side launch gate.
-2. The gate reads actual incoming Host/protocol/Origin/Referer/navigation headers and cookies.
-3. It normalizes the actual request host, including bracketed IPv6 syntax.
-4. It rejects unsafe hosts, origins, referers, and forged forwarded-header claims.
-5. A safe top-level direct localhost navigation may render the bootstrap-capable component even when the navigation omitted Origin.
-6. The gate performs fixed-runner capability gating server-side.
-7. The browser calls the capability endpoint as a same-origin fetch.
-8. The capability route independently computes valid-session versus eligible-bootstrap authorization.
-9. A successful browser-like dev bootstrap request receives the signed HttpOnly session cookie and CSRF cookie.
-10. Launch/status/cancellation routes independently revalidate configuration, session, Origin/Referer, CSRF, task, idempotency, and request ID.
-11. The server adds the bearer token only to the fixed configured runner URL.
-12. Runner responses are projected to the safe public DTO.
-13. Disabled, unauthenticated, unconfigured, unavailable, and invalid paths remain generic and diagnostic-free.
+- Mixed team, chain, failed/killed, and active summaries aggregate into the correct per-project total.
+- A run contributes only one canonical amount, even when its manifest contains both total and lower-level cost sources.
+- Active `liveCost` is included once rather than ignored or added to another manifest cost.
+- Missing/null, malformed, negative, and non-finite-equivalent persisted values contribute zero and never turn `totalCost` into `NaN`, a string, or a negative number.
+- Unassigned runs receive their own numeric total.
+- Project totals are computed across the full project group before project-row pagination.
+- Existing snapshot reuse and defensive-copy behavior remains intact.
 
-## Security requirements
+Tests should use `toBeCloseTo` for decimal sums where floating-point addition is involved.
 
-- Default mode remains disabled.
-- Dev bootstrap is exact opt-in.
-- Dev bootstrap is rejected under `NODE_ENV=production`.
-- Operator mode never honors or provisions the dev bootstrap cookie.
-- Bootstrap is exact loopback-only with normalized host matching.
-- Bracketed `[::1]` is normalized to `::1`.
-- `localhost.evil.example`, `127.0.0.1.evil.example`, and other lookalikes are rejected.
-- The server gate uses actual incoming Host/protocol and never substitutes configured origin for actual host.
-- Untrusted forwarded headers cannot override actual Host/protocol.
-- Top-level navigation may omit Origin only when exact loopback host and safe navigation metadata are present.
-- Capability bootstrap requires exact Origin, exact Referer, or browser same-origin fetch metadata when Origin is absent.
-- Missing all browser same-origin proof rejects anonymous bootstrap.
-- Launch remains POST-only with strict task and idempotency validation.
-- Status remains GET-only.
-- Cancellation remains the only DELETE operation and forwards no body.
-- CSRF remains required for POST and DELETE.
-- Capability route does not probe anonymously except for eligible explicit dev bootstrap.
-- No runner token, secret, path, manifest, task metadata beyond the safe DTO, or diagnostics reach the browser.
-- Invalid configuration must not cause runner network access.
-- Browser-controlled URLs cannot redirect bearer authorization.
+### 4.5 `frontend/tests/unit/components/ProjectGroupingPages.test.tsx`
 
-## TDD: failing tests to write before implementation
+Update the project hook fixtures to include required `totalCost` values and add UI assertions:
 
-### Runtime configuration and hostname normalization
+- A non-zero project total uses existing two-decimal formatting.
+- A zero total renders `$0.00`.
+- The card shows only the aggregate cost text and no “Cost breakdown” content.
+- Existing navigation, pagination, loading, error, and empty-state assertions remain unchanged.
 
-1. `dev mode with bootstrap disabled remains configured but requires an operator session`.
-2. `bootstrap is enabled only when HANGAR_DEV_OPERATOR_BOOTSTRAP is exactly true`.
-3. `dev bootstrap is disabled under NODE_ENV production`.
-4. `operator mode ignores HANGAR_DEV_OPERATOR_BOOTSTRAP=true`.
-5. `bootstrap requires HANGAR_PUBLIC_ORIGIN`.
-6. `bootstrap accepts localhost as a normalized loopback hostname`.
-7. `bootstrap accepts 127.0.0.1 as a normalized loopback hostname`.
-8. `bootstrap accepts IPv6 ::1 as a normalized loopback hostname`.
-9. `bootstrap accepts http://[::1]:4000 as a bracketed IPv6 public origin`.
-10. `bootstrap rejects localhost.evil.example`.
-11. `bootstrap rejects 127.0.0.1.evil.example`.
-12. `bootstrap rejects other hostname lookalikes and LAN hosts`.
-13. `bootstrap rejects credentials, query strings, fragments, and non-root paths`.
-14. `navigation eligibility accepts a top-level localhost request with no Origin`.
-15. `navigation eligibility rejects a top-level non-loopback request with no Origin`.
-16. `navigation eligibility rejects a mismatched supplied Origin`.
-17. `navigation eligibility rejects an unsafe Referer`.
-18. `capability bootstrap accepts exact Origin with same-origin fetch metadata`.
-19. `capability bootstrap accepts missing Origin with an exact same-origin Referer`.
-20. `capability bootstrap accepts missing Origin and Referer only with same-origin fetch metadata`.
-21. `capability bootstrap rejects missing Origin and all other same-origin proof`.
-22. `capability bootstrap rejects an unsafe Referer even when same-origin fetch metadata is present`.
-23. `bootstrap signs the fixed local-dev identity`.
-24. `bootstrap does not consume browser-provided identity or signature values`.
-25. `bootstrap preserves an existing valid session`.
-26. `bootstrap is a no-op for operator mode`.
-27. `bootstrap is a no-op in production`.
-28. `bootstrap is a no-op when disabled`.
+## 5. Files Intentionally Left Unchanged
 
-### Actual Host and forwarded-header protection
+### `frontend/src/app/api/v0/projects/route.ts`
 
-29. `server gate uses the actual Host rather than HANGAR_PUBLIC_ORIGIN to construct its request`.
-30. `server gate ignores or rejects x-forwarded-host instead of allowing it to replace an evil actual Host`.
-31. `server gate ignores or rejects x-forwarded-proto instead of allowing it to replace the actual direct protocol`.
-32. `forged forwarded headers cannot make localhost.evil.example eligible`.
-33. `forged forwarded headers cannot make a non-loopback Host eligible`.
-34. `route bootstrap eligibility rejects an actual non-loopback URL even when forwarded headers claim localhost`.
+No implementation change is necessary. It already returns the complete typed object produced by `listProjectsPage()`. Once `ProjectSummary.totalCost` is added in the data layer, the JSON response automatically includes it.
 
-### Capability route authentication and bootstrap
+Maintain:
 
-35. `anonymous operator capability returns a safe non-probing response`.
-36. `anonymous dev capability with bootstrap disabled returns a safe non-probing response`.
-37. `valid operator sessions receive capability probing`.
-38. `eligible explicit dev bootstrap requests probe without an incoming session`.
-39. `browser-like missing-Origin capability request with exact Referer probes and sets bootstrap cookie`.
-40. `browser-like same-origin fetch metadata without Origin or Referer probes and sets bootstrap cookie`.
-41. `only eligible dev bootstrap requests receive a bootstrap Set-Cookie`.
-42. `missing-Origin capability with no Referer or same-origin metadata receives no bootstrap cookie and does not probe`.
-43. `unsafe-Referer bootstrap receives no bootstrap cookie and does not probe`.
-44. `mismatched-Origin bootstrap receives no bootstrap cookie and does not probe`.
-45. `non-loopback URL bootstrap receives no bootstrap cookie and does not probe`.
-46. `bootstrap-disabled dev capability receives no bootstrap cookie and does not probe`.
-47. `production dev capability receives no bootstrap cookie and does not probe`.
-48. `operator capability receives no dev bootstrap cookie`.
-49. `eligible localhost bootstrap sets the CSRF cookie and HttpOnly session cookie`.
-50. `eligible 127.0.0.1 bootstrap sets the HttpOnly session cookie`.
-51. `eligible bracketed IPv6 bootstrap sets the HttpOnly session cookie`.
-52. `bootstrap cookie has HttpOnly, SameSite=Lax, Path=/, Secure behavior, and bounded Max-Age`.
-53. `capability response contains only available and state`.
-54. `capability response remains Cache-Control no-store`.
-55. `capability response and cookies do not expose token or session secret`.
+```text
+GET /api/v0/projects?page={page}&page_size={page_size}
+→ {
+    items: ProjectSummary[],
+    total: number,
+    page: number,
+    page_size: number
+  }
+```
 
-### Server gate and UI
+No pagination or endpoint contract change beyond the additive `items[].totalCost` field.
 
-56. `gate accepts a safe direct localhost top-level navigation without Origin`.
-57. `gate accepts a safe direct 127.0.0.1 top-level navigation`.
-58. `gate accepts a safe direct bracketed IPv6 top-level navigation`.
-59. `gate returns null for an actual non-loopback Host`.
-60. `gate returns null for localhost.evil.example`.
-61. `gate returns null when actual Origin mismatches HANGAR_PUBLIC_ORIGIN`.
-62. `gate returns null for an unsafe actual Referer`.
-63. `gate does not replace actual Host/Origin/Referer with configured-origin values`.
-64. `gate requires a valid session for operator mode`.
-65. `gate requires a valid session for dev mode when bootstrap is disabled`.
-66. `gate permits explicit dev navigation capability gating without an incoming session`.
-67. `gate returns null for unavailable fixed-runner capability`.
-68. `gate emits the client launch component only for available capability`.
+### `frontend/src/lib/api.ts`
 
-### Route/security regressions
+No implementation change is necessary. `useProjects` already uses:
 
-69. `dev launch succeeds after a successful browser-like capability bootstrap provisions the signed session`.
-70. `dev launch without a bootstrap or valid operator session remains 401`.
-71. `dev launch still requires exact Origin and CSRF`.
-72. `operator POST without a valid external session remains 401`.
-73. `operator GET without a valid external session remains 401`.
-74. `operator DELETE without a valid external session remains 401`.
-75. `disabled and unconfigured routes do not contact the runner`.
-76. `unavailable capability prevents launch/status forwarding`.
-77. `invalid task bodies remain 400 before network access`.
-78. `unsafe or missing idempotency keys remain 400 before network access`.
-79. `unsafe request IDs remain 400 before network access`.
-80. `DELETE forwards no body`.
-81. `runner bearer authorization is sent only to the fixed runner URL`.
-82. `strict DTO projection strips token, path, manifest, task, error, and unknown fields`.
-83. `runner failures remain generic without private diagnostics`.
+```ts
+PaginatedResponse<ProjectSummary>
+```
 
-### Token non-exposure and client UI
+The updated interface propagates the additive field through SWR without a new hook or fetcher.
 
-84. `frontend/src/lib/api.ts contains no runtime token, URL, secret, or process.env access`.
-85. `frontend/src/lib/types/runtime.ts contains no runtime token, URL, secret, process.env, or server-only import`.
-86. `capability JSON does not serialize RuntimeConfig`.
-87. `bootstrap Set-Cookie does not contain RUNNER_CONTROL_TOKEN or HANGAR_OPERATOR_SESSION_SECRET`.
-88. `public DTO output does not contain runner internals or bootstrap identity details`.
-89. `CharterBuilderLaunch renders nothing when the server gate says capability is unavailable`.
-90. `CharterBuilderLaunch remains disabled while capability or CSRF provisioning is pending`.
-91. `CharterBuilderLaunch does not expose runner URL, token, secret, or bootstrap identity`.
+Retain the existing non-polling collection configuration. This keeps the enhancement aligned with established projects-page behavior and avoids disturbing the explicit tests that project collections do not poll. Active costs are refreshed when the projects API is requested/revalidated, but the page will not continuously update them in-place.
 
-## Validation and mandatory clean commit gate
+### `frontend/src/components/ui/CostDisplay.tsx` and `frontend/src/lib/utils.ts`
 
-After implementation:
+No changes. Reuse `formatCost` exactly as implemented and do not alter global formatting behavior.
 
-1. Write and run the listed tests red-first before implementing behavior.
-2. Run focused runtime, route, security, and gate tests.
-3. Run all Vitest tests.
-4. Run strict TypeScript typecheck.
-5. Run lint.
-6. Run production build.
-7. Confirm no runner E2E claim is made.
-8. Confirm the uber-hangar environment contract is documented exactly, including host port `4000`.
-9. Create a separate implementation commit after tests and review; do not combine unrelated changes.
-10. Verify the changed-file allowlist against the base source:
-    - inspect `git diff --name-only 33e5aec...HEAD`;
-    - allow only hangar-web source, tests, `.env.example`, and `docs/local-development.md`;
-    - reject any `docker-compose.yml` change;
-    - reject any path belonging to uber-hangar, hangar, pi_agents, agent-teams, or another repository.
-11. Verify no untracked or unstaged unintended files:
-    - run `git status --short`;
-    - the working tree must be clean after the intended commit.
-12. Verify the separate commit:
-    - run `git show --stat --oneline <final-sha>`;
-    - confirm its parent is the intended hangar-web base;
-    - report the exact final commit SHA.
-13. A dirty worktree, unexpected file, compose modification, missing test/build result, or unreported final SHA fails acceptance.
+### API and hook tests
 
-## Dependencies
+`frontend/tests/unit/api/project-routes.test.ts` and `frontend/tests/unit/api-project-hooks.test.tsx` should not require production-driven changes because neither route forwarding nor SWR key/config behavior changes. An API pass-through assertion populated entirely from the mocked `listProjectsPage` would already pass before implementation and would not be a useful red TDD test.
 
-- No dependency additions.
-- Use Yarn/Corepack.
-- Keep strict TypeScript and explicit interfaces; do not introduce `any`.
-- Do not modify compose files.
+## 6. Component and Boundary Design
 
-## OPEN QUESTIONS
+### Server-only boundary
 
-- The exact runner service hostname and port must be supplied by the uber-hangar Compose integrator; documentation uses `http://<runner-service>:<runner-port>`.
-- If uber-hangar later inserts a trusted reverse proxy rather than directly publishing hangar-web on `localhost:4000`, that is a separate integration change requiring an explicit trusted-ingress design; this task must not silently begin trusting forwarded headers.
-- The bootstrap cookie lifetime may be tightened during review; the plan uses a bounded one-hour lifetime.
-- The final commit SHA is not an open question: reporting a clean, separate hangar-web-only commit SHA is a mandatory acceptance criterion.
+`frontend/src/lib/data/runs.ts` remains the only layer that reads and aggregates filesystem artifacts. Project-cost calculation belongs here because:
+
+- It has access to normalized canonical run summaries.
+- It prevents client duplication of business rules.
+- It ensures every consumer of `/api/v0/projects` receives the same total.
+- It can reuse the existing snapshot/cache without extra filesystem work.
+
+### API boundary
+
+`GET /api/v0/projects` serializes the paginated `ProjectSummary` result. It must not format currency.
+
+### SWR boundary
+
+`useProjects` continues to return:
+
+```ts
+ReturnType<
+  typeof useSWR<PaginatedResponse<ProjectSummary>>
+>
+```
+
+No client-side aggregation should be added because the page receives only one page of project rows and should not need raw runs.
+
+### Client component boundary
+
+`ProjectsPage` remains a client component because it owns pagination state and calls the SWR hook. `ProjectCard` remains a presentational child using a typed `ProjectSummary`. Currency formatting is presentation logic and is applied only in the card.
+
+No Server Component conversion is appropriate for this small enhancement.
+
+## 7. TDD Breakdown
+
+Write these failing test cases before production implementation:
+
+1. **`frontend/tests/unit/data/projects.test.ts` — “aggregates one canonical cost per run for each project, including active live cost”**
+   - Create completed team, chain, terminal failed/killed, and active team runs for one project.
+   - Give lower-level/per-agent/step data values that would expose accidental double counting.
+   - Assert the project’s `totalCost` equals the sum of only `liveCost ?? cost` once per run.
+
+2. **`frontend/tests/unit/data/projects.test.ts` — “returns zero for missing or unusable project costs without corrupting valid totals”**
+   - Cover missing/null cost, malformed runtime team total, negative cost, and a valid sibling cost.
+   - Assert invalid amounts add zero, valid amounts remain included, and the result is a finite non-negative number.
+
+3. **`frontend/tests/unit/data/projects.test.ts` — “aggregates an independent total for Unassigned runs”**
+   - Include cost-bearing assigned and unassigned runs.
+   - Assert `project: null` receives only the unassigned aggregate.
+
+4. **`frontend/tests/unit/data/projects.test.ts` — “calculates complete project totals before paginating project rows”**
+   - Put multiple runs in a project and request a project page size smaller than the number of project groups.
+   - Assert the returned project row still contains the total across all of that project’s runs.
+
+5. **`frontend/tests/unit/components/ProjectGroupingPages.test.tsx` — “renders each project’s formatted total cost without a breakdown”**
+   - Supply a decimal total and a zero total through the mocked `useProjects`.
+   - Assert `$12.35 total cost` and `$0.00 total cost`.
+   - Assert no “Cost breakdown” UI is rendered.
+
+Existing project aggregation/card tests should also be updated so all mocked `ProjectSummary` objects satisfy the new required field.
+
+## 8. Validation Commands
+
+Use Yarn from `frontend/`.
+
+### Red/green focused checks
+
+```bash
+cd frontend
+yarn test:run tests/unit/data/projects.test.ts
+yarn test:run tests/unit/components/ProjectGroupingPages.test.tsx
+```
+
+### Related regression checks
+
+```bash
+cd frontend
+yarn test:run \
+  tests/unit/data/projects.test.ts \
+  tests/unit/data/live-cost.test.ts \
+  tests/unit/api/project-routes.test.ts \
+  tests/unit/api-project-hooks.test.tsx \
+  tests/unit/components/ProjectGroupingPages.test.tsx \
+  tests/unit/utils.test.ts
+```
+
+### Broader validation
+
+```bash
+cd frontend
+yarn typecheck
+yarn lint
+yarn test:run
+yarn test:coverage
+yarn build
+```
+
+Playwright is not required for this isolated card enhancement unless the project’s normal release gate mandates it. If used with the expected server/fixture setup:
+
+```bash
+cd frontend
+yarn test:e2e
+```
+
+## 9. Dependencies and Package Management
+
+- Add no dependencies.
+- Use existing `formatCost`.
+- Use Yarn 1.22.22 for frontend commands.
+- No `uv`, Python package, FastAPI, Pydantic, database, or container-service changes.
+
+## 10. Risks and Mitigations
+
+### Double counting
+
+**Risk:** Summing team totals, member usage, session events, or chain steps again at project level.
+
+**Mitigation:** Aggregate only one already-normalized `RunSummary` amount per `CollectedRun`, using `liveCost ?? cost`.
+
+### Malformed filesystem data
+
+**Risk:** Team usage is not exhaustively runtime-validated before all summary paths; an unexpected string, negative value, or non-finite value could corrupt a reduce.
+
+**Mitigation:** Validate the selected summary amount during project aggregation and treat unusable values as zero.
+
+### Active-cost freshness
+
+**Risk:** `useProjects` is intentionally non-polling, so an already-open projects page does not continuously advance active-run totals.
+
+**Mitigation:** Preserve current collection conventions and scope. The server snapshot refreshes live cost on subsequent API requests/revalidation. Do not alter polling behavior for this small enhancement.
+
+### Floating-point display
+
+**Risk:** Decimal additions may contain binary floating-point residue.
+
+**Mitigation:** Preserve full numeric aggregation and apply the existing `formatCost` only in the UI; use `toBeCloseTo` in data tests.
+
+### Unrelated changes
+
+**Risk:** Broad refactoring of run cost parsing or project page layout could disturb mature behavior.
+
+**Mitigation:** Limit production edits to `ProjectSummary`, `listProjectsPage`, and project-card rendering. Do not change run-level cost precedence, API pagination, SWR configuration, or shared formatting.
+
+## 11. Assumptions and Open Questions
+
+- “Runs/artifacts” refers to the run-artifact directories already represented by `CollectedRun`, not arbitrary files such as `input.md` or `output.md`, which carry no independent canonical cost.
+- Total spent should include observed cost for active runs because it has already been incurred. If product intent is terminal-only accounting, the reducer would instead use only `run.cost`; current run UI conventions favor `liveCost ?? cost`.
+- Missing or malformed cost means “no usable recorded amount” and contributes zero rather than making the entire project total unavailable.
+- A zero-cost project should explicitly display `$0.00`, not a dash.
+- No cost breakdown, tooltip, model split, token details, or “live” badge should be introduced.
+
+## 12. Confidence
+
+**High.** The project already has a centralized project aggregation function and canonical run-summary cost fields. The enhancement is additive and can be implemented without new routes, hooks, dependencies, or filesystem traversals.

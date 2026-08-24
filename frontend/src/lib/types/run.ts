@@ -206,6 +206,7 @@ export interface ProjectSummary {
   runCount: number
   activeRuns: number
   successRate: number
+  totalCost: number
   lastRun?: string
 }
 

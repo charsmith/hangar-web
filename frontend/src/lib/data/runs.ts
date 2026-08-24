@@ -592,6 +592,11 @@ function validStarted(value: string): Date | undefined {
   return Number.isFinite(date.getTime()) ? date : undefined
 }
 
+function projectRunCost(run: Pick<RunSummary, 'cost' | 'liveCost'>): number {
+  const value = run.liveCost ?? run.cost
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
 /** Aggregate project rows from the already collected run snapshot. */
 export function listProjectsPage(options: { page?: number; page_size?: number } = {}): PaginatedResponse<ProjectSummary> {
   const page = options.page ?? 1
@@ -615,6 +620,7 @@ export function listProjectsPage(options: { page?: number; page_size?: number } 
       successRate: contributions.length
         ? (contributions.filter((entry) => entry.successful).length * 100) / contributions.length
         : 0,
+      totalCost: group.runs.reduce((total, run) => total + projectRunCost(run), 0),
     }
     if (group.latest) summary.lastRun = group.latest.toISOString()
     return summary

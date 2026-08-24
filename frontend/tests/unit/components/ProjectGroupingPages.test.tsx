@@ -100,8 +100,8 @@ describe('Projects page cards and pagination', () => {
     emptyState.unmount()
     hooks.useProjects.mockReturnValueOnce({
       data: { items: [
-        { project: 'alpha', runCount: 25, activeRuns: 2, successRate: 80, lastRun: '2026-08-01T00:00:00.000Z' },
-        { project: null, runCount: 1, activeRuns: 0, successRate: 0 },
+        { project: 'alpha', runCount: 25, activeRuns: 2, successRate: 80, totalCost: 12.345, lastRun: '2026-08-01T00:00:00.000Z' },
+        { project: null, runCount: 1, activeRuns: 0, successRate: 0, totalCost: 0 },
       ], total: 26, page: 1, page_size: 20 }, isLoading: false, error: undefined,
     })
     render(<ProjectsPage />)
@@ -111,5 +111,28 @@ describe('Projects page cards and pagination', () => {
     expect(screen.getByRole('link', { name: /alpha/i })).toHaveAttribute('href', expect.stringContaining('project=alpha'))
     expect(screen.getByRole('button', { name: /next/i })).toBeEnabled()
     expect(screen.getByText(/26 projects/i)).toBeInTheDocument()
+  })
+
+  it("renders each project's formatted total cost without a breakdown", async () => {
+    const { default: ProjectsPage } = await import('@/app/projects/page')
+    hooks.useProjects.mockReturnValueOnce({
+      data: {
+        items: [
+          { project: 'costed', runCount: 2, activeRuns: 1, successRate: 50, totalCost: 12.345 },
+          { project: 'free', runCount: 1, activeRuns: 0, successRate: 100, totalCost: 0 },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 20,
+      },
+      isLoading: false,
+      error: undefined,
+    })
+
+    render(<ProjectsPage />)
+
+    expect(screen.getByText('$12.35 total cost')).toBeInTheDocument()
+    expect(screen.getByText('$0.00 total cost')).toBeInTheDocument()
+    expect(screen.queryByText(/cost breakdown/i)).not.toBeInTheDocument()
   })
 })

@@ -49,6 +49,12 @@ function launch(runId: string, value: unknown) {
   fs.writeFileSync(path.join(session, 'launch.json'), JSON.stringify(value))
 }
 
+function writeRawManifest(charter: string, runId: string, value: string) {
+  const session = path.join(root, charter, runId, 'session')
+  fs.mkdirSync(session, { recursive: true })
+  fs.writeFileSync(path.join(session, 'manifest.json'), value)
+}
+
 function requireFunction(api: Record<string, any>, name: string): (...args: any[]) => any {
   expect(api[name], `${name} must be part of the public data API`).toEqual(expect.any(Function))
   return api[name]
@@ -186,6 +192,109 @@ describe('project aggregation and run filtering', () => {
     const tie = result.items.find((item: any) => item.project === 'tie')
     expect(tie?.lastRun).toBe('2026-08-07T10:00:00.000Z')
     expect(result.items.find((item: any) => item.project === 'alpha')?.lastRun).toBe('2026-08-03T10:00:00.000Z')
+  })
+
+  it('aggregates one canonical cost per run for each project, including active live cost', async () => {
+    const project = { worktrees: [{ kind: 'target', repoDir: '/repo/costed' }] }
+    writeManifest(root, 'costs', 'completed-team', manifest('costs', 'completed-team', {
+      ...project,
+      usage: {
+        total_cost: 1.25,
+        total: { cost: 40 },
+        per_agent: [{ agent: 'worker', cost: 30, usage: { cost: 20 } }],
+      },
+    }))
+    writeManifest(root, 'costs', 'completed-chain', {
+      ...manifest('costs', 'completed-chain', project),
+      kind: 'chain',
+      cost: 2.5,
+      steps: [{ step: 1, agent: 'worker', model: 'test', status: 'done', cost: 50 }],
+    })
+    writeManifest(root, 'costs', 'failed-team', manifest('costs', 'failed-team', {
+      ...project, outcome: 'error', team_state: 'failed', usage: { total_cost: 3.25, per_agent: [] },
+    }))
+    writeManifest(root, 'costs', 'killed-team', manifest('costs', 'killed-team', {
+      ...project, outcome: 'error', team_state: 'killed', usage: { total_cost: 0.5, per_agent: [] },
+    }))
+    writeManifest(root, 'costs', 'active-team', manifest('costs', 'active-team', {
+      ...project, completed: null, outcome: null, team_state: 'running',
+      usage: { total_cost: 4, per_agent: [] },
+    }))
+
+    const api = await data()
+    const result = requireFunction(api, 'listProjectsPage')({ page: 1, page_size: 20 })
+    const costed = result.items.find((item: any) => item.project === 'costed')
+
+    expect(costed?.totalCost).toBeCloseTo(11.5)
+  })
+
+  it('returns zero for missing or unusable project costs without corrupting valid totals', async () => {
+    const project = { worktrees: [{ kind: 'target', repoDir: '/repo/resilient' }] }
+    writeManifest(root, 'invalid-costs', 'missing', manifest('invalid-costs', 'missing', project))
+    writeManifest(root, 'invalid-costs', 'null', manifest('invalid-costs', 'null', {
+      ...project, usage: { total_cost: null, per_agent: [] },
+    }))
+    writeManifest(root, 'invalid-costs', 'malformed', manifest('invalid-costs', 'malformed', {
+      ...project, usage: { total_cost: 'not-a-number', per_agent: [] },
+    }))
+    writeManifest(root, 'invalid-costs', 'negative', manifest('invalid-costs', 'negative', {
+      ...project, usage: { total_cost: -5, per_agent: [] },
+    }))
+    writeManifest(root, 'invalid-costs', 'valid', manifest('invalid-costs', 'valid', {
+      ...project, usage: { total_cost: 7.75, per_agent: [] },
+    }))
+    // JSON.stringify converts NaN and Infinity to null. An overflowing numeric
+    // literal remains valid JSON but JSON.parse materializes it as Infinity.
+    writeRawManifest('invalid-costs', 'nonfinite', JSON.stringify(manifest('invalid-costs', 'nonfinite', {
+      ...project, usage: { total_cost: 0, per_agent: [] },
+    })).replace('"total_cost":0', '"total_cost":1e400'))
+
+    const api = await data()
+    const result = requireFunction(api, 'listProjectsPage')({ page: 1, page_size: 20 })
+    const resilient = result.items.find((item: any) => item.project === 'resilient')
+
+    expect(resilient?.totalCost).toBeCloseTo(7.75)
+    expect(Number.isFinite(resilient?.totalCost)).toBe(true)
+    expect(resilient?.totalCost).toBeGreaterThanOrEqual(0)
+  })
+
+  it('aggregates an independent total for Unassigned runs', async () => {
+    writeManifest(root, 'unassigned-costs', 'assigned', manifest('unassigned-costs', 'assigned', {
+      worktrees: [{ kind: 'target', repoDir: '/repo/assigned-costs' }],
+      usage: { total_cost: 20, per_agent: [] },
+    }))
+    writeManifest(root, 'unassigned-costs', 'unassigned-one', manifest('unassigned-costs', 'unassigned-one', {
+      usage: { total_cost: 1.5, per_agent: [] },
+    }))
+    writeManifest(root, 'unassigned-costs', 'unassigned-two', manifest('unassigned-costs', 'unassigned-two', {
+      usage: { total_cost: 2.25, per_agent: [] },
+    }))
+
+    const api = await data()
+    const result = requireFunction(api, 'listProjectsPage')({ page: 1, page_size: 20 })
+
+    expect(result.items.find((item: any) => item.project === null)?.totalCost).toBeCloseTo(3.75)
+    expect(result.items.find((item: any) => item.project === 'assigned-costs')?.totalCost).toBeCloseTo(20)
+  })
+
+  it('calculates complete project totals before paginating project rows', async () => {
+    for (const [runId, amount] of [['one', 1.25], ['two', 2.5], ['three', 3.75]] as const) {
+      writeManifest(root, 'pagination-costs', runId, manifest('pagination-costs', runId, {
+        worktrees: [{ kind: 'target', repoDir: '/repo/all-costs' }],
+        usage: { total_cost: amount, per_agent: [] },
+      }))
+    }
+    writeManifest(root, 'pagination-costs', 'other', manifest('pagination-costs', 'other', {
+      worktrees: [{ kind: 'target', repoDir: '/repo/other-costs' }],
+      usage: { total_cost: 100, per_agent: [] },
+    }))
+
+    const api = await data()
+    const firstPage = requireFunction(api, 'listProjectsPage')({ page: 1, page_size: 1 })
+
+    expect(firstPage.items).toHaveLength(1)
+    expect(firstPage.items[0]).toMatchObject({ project: 'all-costs', runCount: 3 })
+    expect(firstPage.items[0].totalCost).toBeCloseTo(7.5)
   })
 
   it('sorts by run count descending then name ascending, placing Unassigned last', async () => {
