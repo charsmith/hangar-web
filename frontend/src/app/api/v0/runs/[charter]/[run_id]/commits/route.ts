@@ -6,7 +6,7 @@ function pagination(request: NextRequest): { page: number; page_size: number } |
   const pageValues = request.nextUrl.searchParams.getAll('page'); const sizeValues = request.nextUrl.searchParams.getAll('page_size')
   if (pageValues.length > 1 || sizeValues.length > 1) return null
   const page = pageValues[0] === undefined ? 1 : Number(pageValues[0]); const page_size = sizeValues[0] === undefined ? 25 : Number(sizeValues[0])
-  if (!Number.isInteger(page) || page < 1 || page > 10000 || !Number.isInteger(page_size) || page_size < 1 || page_size > 1000) return null
+  if (!Number.isInteger(page) || page < 1 || page > 10000 || !Number.isInteger(page_size) || page_size < 1 || page_size > 100) return null
   return { page, page_size }
 }
 export async function GET(request: NextRequest, { params }: { params: Promise<{ charter: string; run_id: string }> }): Promise<NextResponse> {

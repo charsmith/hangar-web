@@ -114,10 +114,12 @@ export function useRunDetail(charter: string, runId: string, config?: SWRConfigu
   })
 }
 
-export function useCommitDetail(charter: string, runId: string, hash: string | null, worktree: number | null, active = false, config?: SWRConfiguration<CommitDetailEnvelope>) {
+export function useCommitDetail(charter: string, runId: string, hash: string | null, worktree: number | null, active?: boolean, config?: SWRConfiguration<CommitDetailEnvelope>) {
+  const runState = useRunDetail(charter, runId)
+  const shouldRefresh = active ?? refreshWhileActive(runState.data) > 0
   const valid = hash !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash) && Number.isInteger(worktree) && worktree !== null && worktree >= 0
   const key = valid ? `${BASE}/runs/${encodeURIComponent(charter)}/${encodeURIComponent(runId)}/commits/${encodeURIComponent(hash)}?worktree=${worktree}` : null
-  return useSWR<CommitDetailEnvelope>(key, fetcher, activeConfig(active, config))
+  return useSWR<CommitDetailEnvelope>(key, fetcher, activeConfig(shouldRefresh, config))
 }
 
 export interface RunCommitsQuery { page?: number; page_size?: number }

@@ -4,23 +4,35 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { getTeamsDir } from './runs'
 import { resolveRunDir, assertSafeComponent } from './pathSafety'
+import { readCommitManifest } from './commitManifest'
 import { exactHash, runGit, trustedRepoPath, cleanGitText } from './gitInspection'
-import type { CommitDetail, CommitDetailEnvelope, CommitFile, CommitFileDetail, CommitHeader, CommitProvenance, DiffLine, ChangeRecord, PathDiagnostics } from '../types/commits'
+import type { CommitDetail, CommitDetailEnvelope, CommitFile, CommitFileDetail, CommitHeader, CommitProvenance, DiffLine, ChangeRecord, PathDiagnostics, PersistedCommitSnapshotV1, FilePatchState } from '../types/commits'
+
+export const MAX_COMMIT_SNAPSHOT_BYTES = 10 * 1024 * 1024
+export const MAX_COMMIT_SNAPSHOT_FILES = 500
+export const MAX_COMMIT_PATCH_BYTES = 256 * 1024
 interface Dict { [key: string]: unknown }
 const isDict = (v: unknown): v is Dict => typeof v === 'object' && v !== null && !Array.isArray(v)
 const invalid = (message: string): Error => Object.assign(new Error(message), { code: 'EINVAL' })
 const safeText = (value: unknown, max = 4096): string | null => typeof value === 'string' ? cleanGitText(value, max) : null
 function persistedRecords(entry: Dict): Array<{ hash: string; provenance: CommitProvenance; raw: Dict; source: 'delivered' | 'branch' }> {
   const out: Array<{ hash: string; provenance: CommitProvenance; raw: Dict; source: 'delivered' | 'branch' }> = []
+  const mergeEvidence = isDict(entry.merge_evidence) ? entry.merge_evidence : undefined
+  const deliveredHashes = new Set(Array.isArray(mergeEvidence?.deliveredCommits) ? mergeEvidence.deliveredCommits.filter(exactHash).map((hash) => hash.toLowerCase()) : [])
   const sources: Array<['deliveredCommits' | 'commits', CommitProvenance, 'delivered' | 'branch']> = [['deliveredCommits', 'merged', 'delivered'], ['commits', 'branch', 'branch']]
-  for (const [key, provenance, source] of sources) {
-    for (const item of Array.isArray(entry[key]) ? entry[key] : []) if (isDict(item) && exactHash(item.hash)) out.push({ hash: item.hash, provenance, raw: item, source })
+  for (const [key, defaultProvenance, source] of sources) {
+    for (const item of Array.isArray(entry[key]) ? entry[key] : []) {
+      if (!isDict(item) || !exactHash(item.hash)) continue
+      const provenance = defaultProvenance === 'merged' || deliveredHashes.has(item.hash.toLowerCase()) ? 'merged' : 'branch'
+      out.push({ hash: item.hash, provenance, raw: item, source })
+    }
   }
   return out
 }
 function selectedRecord(entry: Dict, sha: string): { hash: string; provenance: CommitProvenance; raw: Dict; source: 'delivered' | 'branch' } | null {
-  const all = persistedRecords(entry); const matching = all.filter((record) => record.hash.toLowerCase() === sha.toLowerCase()); if (!matching.length) return null
-  const first = matching[0]; return { ...first }
+  const matching = persistedRecords(entry).filter((record) => record.hash.toLowerCase() === sha.toLowerCase())
+  if (!matching.length) return null
+  return { ...(matching.find((record) => record.provenance === 'merged') ?? matching[0]) }
 }
 function headerFromPersisted(value: Dict, sha: string, provenance: CommitProvenance): CommitHeader {
   const subject = typeof value.subject === 'string' ? cleanGitText(value.subject, 4096).split('\n')[0] ?? '' : ''
@@ -71,22 +83,102 @@ function displayPaths(entry: Dict): { path: string | null; worktreePath: string 
   return { path: explicit ? worktreePath : legacyPath, worktreePath, repoDir, pathDiagnostics: diagnostics(entry) }
 }
 function candidatePaths(entries: Dict[], selected: Dict): Array<{ path: string; source: 'worktree' | 'repo' | 'target-repo' }> {
-  const out: Array<{ path: string; source: 'worktree' | 'repo' | 'target-repo' }> = []
-  const add = (value: unknown, source: 'worktree' | 'repo' | 'target-repo'): void => { const trusted = trustedRepoPath(value); if (trusted.value && !out.some((item) => item.path === trusted.value)) out.push({ path: trusted.value, source }) }
-  const explicit = Object.prototype.hasOwnProperty.call(selected, 'worktreePath'); if (explicit) { if (trustedRepoPath(selected.worktreePath).value) add(selected.worktreePath, 'worktree'); else if (typeof selected.worktreePath !== 'string' || !path.isAbsolute(selected.worktreePath)) return out } else add(selected.path, 'worktree')
-  // candidate selection intentionally uses only canonical trusted paths
+  const candidates: Array<{ path: string; source: 'worktree' | 'repo' | 'target-repo' }> = []
+  const add = (value: unknown, source: 'worktree' | 'repo' | 'target-repo'): void => {
+    const trusted = trustedRepoPath(value)
+    if (trusted.value && !candidates.some((candidate) => candidate.path === trusted.value)) candidates.push({ path: trusted.value, source })
+  }
+  const explicit = Object.prototype.hasOwnProperty.call(selected, 'worktreePath')
+  if (explicit) {
+    if (trustedRepoPath(selected.worktreePath).value) add(selected.worktreePath, 'worktree')
+    else if (typeof selected.worktreePath !== 'string' || !path.isAbsolute(selected.worktreePath)) return candidates
+  } else add(selected.path, 'worktree')
   add(selected.repoDir, 'repo')
-  for (const entry of entries) if (isDict(entry) && (entry.kind === 'target' || entry.role === 'target' || entry.target === true)) { add(entry.repoDir, 'target-repo'); break }
-  return out
+  for (const entry of entries) if (entry.kind === 'target' || entry.role === 'target' || entry.target === true) { add(entry.repoDir, 'target-repo'); break }
+  return candidates
+}
+
+function nonnegative(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 }
+function validSnapshot(value: unknown, requestedHash: string): value is PersistedCommitSnapshotV1 {
+  if (!isDict(value) || value.schemaVersion !== 1 || !exactHash(value.hash) || value.hash.toLowerCase() !== requestedHash.toLowerCase() || typeof value.capturedAt !== 'string' || !Number.isFinite(Date.parse(value.capturedAt)) || !isDict(value.header) || !isDict(value.summary) || !Array.isArray(value.files) || value.files.length > MAX_COMMIT_SNAPSHOT_FILES) return false
+  const header = value.header; const summary = value.summary
+  if (!['subject','message'].every((key) => typeof header[key] === 'string') || !['authorName','authorEmail','authoredAt','committerName','committerEmail','committedAt'].every((key) => header[key] === null || typeof header[key] === 'string')) return false
+  const counters = ['filesChanged','additions','deletions','binaryFiles','renamedFiles','filesOmitted','filesNotListed']
+  if (!counters.every((key) => nonnegative(summary[key]))) return false
+  const filesChanged = summary.filesChanged as number
+  const filesNotListed = summary.filesNotListed as number
+  const summaryAdditions = summary.additions as number
+  const summaryDeletions = summary.deletions as number
+  const summaryBinaryFiles = summary.binaryFiles as number
+  const summaryRenamedFiles = summary.renamedFiles as number
+  if (filesNotListed > filesChanged || filesChanged !== value.files.length + filesNotListed) return false
+  if (value.diffState !== 'complete' && value.diffState !== 'partial') return false
+  let additions = 0; let deletions = 0; let binaries = 0; let renamed = 0; let omitted = 0; let partial = filesNotListed > 0
+  for (const file of value.files) {
+    if (!isDict(file) || typeof file.path !== 'string' || !file.path || file.path.length > 4096 || (file.oldPath !== undefined && (typeof file.oldPath !== 'string' || file.oldPath.length > 4096)) || typeof file.status !== 'string' || file.status.length > 64 || !nonnegative(file.additions) || !nonnegative(file.deletions) || typeof file.binary !== 'boolean' || !['complete','truncated','omitted','binary','empty'].includes(String(file.patchState))) return false
+    const patchState = file.patchState as FilePatchState
+    if (patchState === 'complete' || patchState === 'truncated') {
+      if (typeof file.patch !== 'string' || !file.patch.startsWith('diff --git ') || Buffer.byteLength(file.patch, 'utf8') > MAX_COMMIT_PATCH_BYTES || file.binary) return false
+      if (patchState === 'truncated') partial = true
+    } else if (Object.prototype.hasOwnProperty.call(file, 'patch')) return false
+    if ((patchState === 'binary') !== file.binary) return false
+    if (patchState === 'empty' && (file.additions !== 0 || file.deletions !== 0 || file.binary)) return false
+    if (patchState === 'omitted') { omitted++; partial = true }
+    additions += file.additions; deletions += file.deletions; if (file.binary) binaries++; if (file.status === 'renamed') renamed++
+  }
+  if (summary.filesOmitted !== omitted) return false
+  if (filesNotListed === 0 ? (summaryAdditions !== additions || summaryDeletions !== deletions || summaryBinaryFiles !== binaries || summaryRenamedFiles !== renamed) : (summaryAdditions < additions || summaryDeletions < deletions || summaryBinaryFiles < binaries || summaryRenamedFiles < renamed)) return false
+  return value.diffState === (partial ? 'partial' : 'complete')
+}
+function readSnapshot(runDir: string, sha: string): PersistedCommitSnapshotV1 | null {
+  const components = ['session', 'commit-details', 'v1', `${sha.toLowerCase()}.json`]
+  let current = runDir
+  try {
+    for (const component of components) {
+      current = path.join(current, component)
+      const stat = fs.lstatSync(current)
+      if (stat.isSymbolicLink() || (component.endsWith('.json') ? !stat.isFile() : !stat.isDirectory())) return null
+      if (component.endsWith('.json') && stat.size > MAX_COMMIT_SNAPSHOT_BYTES) return null
+    }
+    const runReal = fs.realpathSync(runDir); const artifactReal = fs.realpathSync(current)
+    const relative = path.relative(runReal, artifactReal)
+    if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) return null
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
+    const fd = fs.openSync(current, flags)
+    try {
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size > MAX_COMMIT_SNAPSHOT_BYTES) return null
+      const text = fs.readFileSync(fd, 'utf8')
+      if (Buffer.byteLength(text, 'utf8') > MAX_COMMIT_SNAPSHOT_BYTES) return null
+      const parsed: unknown = JSON.parse(text)
+      return validSnapshot(parsed, sha) ? parsed : null
+    } finally { fs.closeSync(fd) }
+  } catch { return null }
+}
+function snapshotDetail(snapshot: PersistedCommitSnapshotV1, record: { hash: string; provenance: CommitProvenance }, charter: string, run_id: string, worktreeIndex: number, paths: ReturnType<typeof displayPaths>): CommitDetail {
+  const h = snapshot.header
+  const header: CommitHeader = { sha: record.hash, shortSha: record.hash.slice(0, 8), subject: cleanGitText(h.subject, 4096), message: cleanGitText(h.message, 65536), provenance: record.provenance, status: 'unknown', authorName: h.authorName, authorEmail: h.authorEmail, authoredAt: h.authoredAt, committerName: h.committerName, committerEmail: h.committerEmail, committedAt: h.committedAt }
+  const files: CommitFileDetail[] = snapshot.files.map((saved) => {
+    const bare: Omit<CommitFile, 'id'> = { path: cleanGitText(saved.path, 4096), ...(saved.oldPath ? { oldPath: cleanGitText(saved.oldPath, 4096) } : {}), status: cleanGitText(saved.status, 64), additions: saved.additions, deletions: saved.deletions, binary: saved.binary, patchState: saved.patchState }
+    const file = withId(bare)
+    if (saved.patch) { const parsed = parseDiff(saved.patch, [file])[0]; return { ...parsed, file } }
+    return { file, lines: [], ...(saved.patchState === 'binary' ? { diffText: 'Binary files differ' } : {}) }
+  })
+  return { charter, run_id, worktreeIndex, worktreePath: paths.worktreePath, repoDir: paths.repoDir, path: paths.path, source: 'persisted', inspectionSource: 'snapshot', header, summary: { ...snapshot.summary }, files, uncommittedChanges: [], pathDiagnostics: paths.pathDiagnostics }
 }
 export async function getCommitDetail(charter: string, run_id: string, sha: string, worktreeIndex: number): Promise<CommitDetailEnvelope> {
   assertSafeComponent(charter, 'charter'); assertSafeComponent(run_id, 'run id'); if (!exactHash(sha)) throw invalid('Invalid commit hash'); if (!Number.isInteger(worktreeIndex) || worktreeIndex < 0 || worktreeIndex > 10000) throw invalid('Invalid worktree index')
   const runDir = resolveRunDir(getTeamsDir(), charter, run_id); const manifestPath = [path.join(runDir, 'session', 'manifest.json'), path.join(runDir, 'manifest.json')].find((p) => fs.existsSync(p)); if (!manifestPath) throw Object.assign(new Error('Run not found'), { code: 'ENOENT' })
-  const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); const entries = isDict(parsed) && Array.isArray(parsed.worktrees) ? parsed.worktrees.filter(isDict) : []; if (worktreeIndex >= entries.length) throw invalid('Invalid worktree index')
+  const parsed = readCommitManifest(runDir, manifestPath); const entries = isDict(parsed) && Array.isArray(parsed.worktrees) ? parsed.worktrees.filter(isDict) : []; if (worktreeIndex >= entries.length) throw invalid('Invalid worktree index')
   const entry = entries[worktreeIndex]; const record = selectedRecord(entry, sha); const paths = displayPaths(entry)
   if (!record) return { state: 'missing-commit', source: 'none', inspectionSource: 'persisted', message: 'Commit not found', worktreePath: paths.worktreePath, repoDir: paths.repoDir, path: paths.path, pathDiagnostics: paths.pathDiagnostics }
   const persistedHeader = headerFromPersisted(record.raw, sha, record.provenance); const candidates = candidatePaths(entries, entry)
-  if (!candidates.length) return { state: 'persisted-only', source: 'persisted', inspectionSource: 'persisted', message: 'Diff unavailable; trusted worktree is unavailable', header: persistedHeader, charter, run_id, worktreeIndex, worktreePath: paths.worktreePath, repoDir: paths.repoDir, path: paths.path, worktreePathDiagnostic: 'trusted repository unavailable', pathDiagnostics: paths.pathDiagnostics }
+  const savedDetail = (): CommitDetail | null => { const snapshot = readSnapshot(runDir, sha); return snapshot ? snapshotDetail(snapshot, record, charter, run_id, worktreeIndex, paths) : null }
+  if (!candidates.length) {
+    const saved = savedDetail()
+    if (saved) return { ...saved, state: saved.files.length ? 'ok' : 'empty' }
+    return { state: 'persisted-only', source: 'persisted', inspectionSource: 'persisted', message: 'Diff unavailable; trusted worktree is unavailable', header: persistedHeader, charter, run_id, worktreeIndex, worktreePath: paths.worktreePath, repoDir: paths.repoDir, path: paths.path, worktreePathDiagnostic: 'trusted worktree unavailable', pathDiagnostics: paths.pathDiagnostics }
+  }
   for (const candidate of candidates) {
     try {
       const gitHeader = parseHeader(await runGit(candidate.path, ['show', '-s', '--format=%H%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B', '--end-of-options', sha, '--']), sha, record.provenance)
@@ -98,5 +190,7 @@ export async function getCommitDetail(charter: string, run_id: string, sha: stri
       return { ...detail, state: files.length ? 'ok' : 'empty' }
     } catch { /* Try the next safe repository candidate, then return persisted data. */ }
   }
+  const saved = savedDetail()
+  if (saved) return { ...saved, state: saved.files.length ? 'ok' : 'empty' }
   return { state: 'persisted-only', source: 'persisted', inspectionSource: 'persisted', message: 'Diff unavailable; Git is unavailable', header: persistedHeader, charter, run_id, worktreeIndex, worktreePath: paths.worktreePath, repoDir: paths.repoDir, path: paths.path, worktreePathDiagnostic: 'Git inspection unavailable', pathDiagnostics: paths.pathDiagnostics }
 }

@@ -1,365 +1,243 @@
-# PROJECT_TOTAL_COST_PLAN
+# Plan: Revisit the run detail Commits tab
 
-## 1. Goal
+## Goal and scope
 
-Enhance `http://localhost:3100/projects` so every project card displays the aggregate cost incurred by that project’s runs. The UI will show one concise total, formatted with the existing cost formatter, with no token/member/model breakdown or tooltip.
+This is a **pure Next.js dashboard**, not a Next.js/Python application. It reads run artifacts from the filesystem through server-side data access and API routes. The frontend uses strict TypeScript, React, SWR, Vitest, and Yarn. No dependency addition is planned.
 
-This is a **pure Next.js filesystem-backed application**. There is no Python/FastAPI service, database, Pydantic model, `/health` endpoint, or Docker Compose addition required.
+This run is **dashboard-only**. The separate harness repository at `/Users/charsmith/code/hacking/hangar` is readable but outside the assigned worktree and out of scope. The dashboard can support a documented durable-artifact contract, but must not claim end-to-end durability until the separately authorized harness follow-up produces the artifacts.
 
-## 2. Existing Architecture and Evidence
+The current Commits implementation already has list/detail APIs, Git inspection helpers, and a file/diff detail viewer. The durability gap is that completed run manifests retain commit hashes and subjects but not file patches; after worktree cleanup, the dashboard cannot reconstruct diffs.
 
-- `frontend/src/app/projects/page.tsx`
-  - Client component using `useProjects`.
-  - Exports `ProjectCard`.
-  - Displays run count, active count, success rate, and last-run date.
-- `frontend/src/app/api/v0/projects/route.ts`
-  - Force-dynamic App Router route.
-  - Validates pagination and returns `listProjectsPage(...)` directly.
-- `frontend/src/lib/api.ts`
-  - `useProjects` fetches `PaginatedResponse<ProjectSummary>` through SWR.
-  - Uses the existing non-polling `collectionConfig`.
-- `frontend/src/lib/types/run.ts`
-  - Defines `ProjectSummary`; it currently has no cost field.
-  - `RunSummary` already exposes canonical terminal `cost: number | null` and optional active `liveCost?: number`.
-- `frontend/src/lib/data/runs.ts`
-  - Is marked `server-only`.
-  - `getRunSnapshot()` materializes one `RunSummary` per valid run-artifact directory.
-  - `toSummary()` centralizes team/chain cost semantics.
-  - Active teams expose observed session/member cost as `liveCost`, with `cost` set to `null`.
-  - Terminal teams/chains expose canonical cost in `cost`.
-  - Failed/killed team summaries can use observed session cost as canonical `cost`.
-  - `listProjectsPage()` already groups the shared snapshot by normalized project and is therefore the correct integration point.
-- `frontend/src/lib/utils.ts`
-  - `formatCost(number)` implements the existing `$0.00`, `<$0.01`, and two-decimal formatting convention.
-- `frontend/src/components/ui/CostDisplay.tsx`
-  - Also uses `formatCost`, but supports live labels and optional usage tooltips. Those extra semantics are not needed for a project aggregate.
-- Existing tests:
-  - `frontend/tests/unit/data/projects.test.ts`
-  - `frontend/tests/unit/components/ProjectGroupingPages.test.tsx`
-  - `frontend/tests/unit/api/project-routes.test.ts`
-  - `frontend/tests/unit/api-project-hooks.test.tsx`
-  - `frontend/tests/unit/data/live-cost.test.ts`
-  - `frontend/tests/unit/utils.test.ts`
+## Existing behavior and harness findings
 
-The repository declares Yarn 1.22.22 in `frontend/package.json`, strict TypeScript in `frontend/tsconfig.json`, Vitest/Testing Library, and Next.js App Router. Although project orientation calls the stack Next.js 15, the checked-in package currently pins `next`/`eslint-config-next` to `16.2.11`; implementation should follow the checked-in APIs without attempting a framework change.
+- `frontend/src/lib/data/commits.ts` prefers `session/manifest.json`, with a legacy root-manifest fallback, and normalizes manifest commit entries. Live inspection currently uses `git log -n 100`, which can include unrelated history and omit run commits beyond that cap.
+- `frontend/src/lib/data/commitDetails.ts` inspects Git for selected commits; if the worktree or Git is unavailable, it can return persisted commit metadata but not file diffs.
+- `frontend/src/lib/data/gitInspection.ts` uses shell-free `execFile` with time/output limits.
+- `CommitsViewer.tsx` lists commits and uncommitted paths. `CommitDetailViewer.tsx` already renders per-file metadata and line diffs using expandable disclosures.
+- In the separate harness, team runs use `{run}/session/manifest.json`; `input.md` and `output.md` are at the run root. Launch populates `manifest.worktrees` in `extensions/lib/tmux-subagent-team-spawn.ts`.
+- At completion, `extensions/lib/tmux-subagent-lifecycle.ts` calls `teardownCharterWorktree`, writes commit metadata and delivery evidence to the manifest, then marks the run complete. `src/workspace/worktree.ts` defines commits as `{ hash, subject }`; `merge_evidence.deliveredCommits` is a **string array of hashes**. The teardown can remove worktrees and branches, so this data is insufficient to reconstruct finished diffs.
+- Relevant harness tests are `src/workspace/worktree.test.ts` and `extensions/lib/tmux-subagent-lifecycle.test.ts`. They are not part of this dashboard change.
 
-## 3. Aggregate Cost Contract
+## Durable artifact contract
 
-Add the required field:
-
-```ts
-export interface ProjectSummary {
-  project: string | null
-  runCount: number
-  activeRuns: number
-  successRate: number
-  totalCost: number
-  lastRun?: string
-}
-```
-
-`totalCost` semantics:
-
-1. Aggregate all valid collected run records assigned to the project, including the `null`/Unassigned group.
-2. For each run, select exactly one canonical amount:
-   - Prefer `run.liveCost` when present, because it is the current observed amount for an active team.
-   - Otherwise use `run.cost`.
-3. Include the selected amount only when it is a finite, non-negative number.
-4. Treat absent, `null`, malformed, negative, or non-finite selected values as zero.
-5. Preserve an authoritative numeric zero as zero.
-6. Do not round during aggregation; retain the numeric sum and round only through `formatCost` in the UI.
-7. Do not separately sum:
-   - `usage.total_cost`,
-   - `usage.per_agent`,
-   - member session JSONL entries,
-   - chain step costs,
-   - output/input files.
-
-Those sources are already reconciled by `toSummary()` and `observedTeamCost()`. Re-reading or summing them in project aggregation would risk double counting. A completed team with both total and per-agent usage contributes only its canonical `run.cost`; an active team contributes only `run.liveCost`; a chain contributes only its top-level canonical cost.
-
-Each valid artifact directory produces one `CollectedRun` in `collectRunSnapshot()`. Grouping `record.summary` once therefore also avoids counting the same run through both current `session/manifest.json` and legacy root `manifest.json`; `readRunManifest()` already selects one manifest representation.
-
-## 4. Files to Modify
-
-No new source files, test files, dependencies, API routes, or components are required.
-
-### 4.1 `frontend/src/lib/types/run.ts`
-
-Modify `ProjectSummary`:
-
-- Add required `totalCost: number`.
-- Keep it as a number rather than a formatted string so the API remains presentation-independent.
-- Do not add cost-breakdown fields.
-
-### 4.2 `frontend/src/lib/data/runs.ts`
-
-Modify project aggregation around `listProjectsPage()`:
-
-- Add a small typed internal helper, or equivalent inline logic, operating on:
-
-```ts
-Pick<RunSummary, 'cost' | 'liveCost'>
-```
-
-- The helper should choose `liveCost ?? cost`, validate `typeof value === 'number'`, `Number.isFinite(value)`, and `value >= 0`, and return zero otherwise.
-- In `listProjectsPage()`, reduce each group’s `RunSummary[]` into `totalCost`.
-- Include `totalCost` in every `ProjectSummary`, including Unassigned and groups with no usable cost.
-- Continue deriving the data from `getRunSnapshot().records`; do not perform another filesystem traversal.
-- Preserve current grouping, sorting, pagination, defensive cloning, activity count, success-rate, and latest-run behavior.
-
-Suggested internal shape:
-
-```ts
-function projectRunCost(
-  run: Pick<RunSummary, 'cost' | 'liveCost'>,
-): number
-```
-
-No `any` should be introduced in production code.
-
-### 4.3 `frontend/src/app/projects/page.tsx`
-
-Modify the client page/card:
-
-- Import `formatCost` from `@/lib/utils`.
-- Optionally replace the inline prop annotation with an explicit local interface:
-
-```ts
-interface ProjectCardProps {
-  project: ProjectSummary
-}
-```
-
-- Render a concise stat such as:
-
-```tsx
-<span>{formatCost(project.totalCost)} total cost</span>
-```
-
-- Place it in the existing metadata grid near run count/active count so it is visible without expanding the card.
-- Retain existing link behavior, accessible project label, and responsive grid.
-- Do not pass usage data or use a breakdown tooltip.
-- Do not label the aggregate as “live”; the value is a project total that may include both terminal canonical costs and currently observed active costs.
-- Keep existing skeleton/error/empty/pagination behavior unchanged.
-
-Using `formatCost` directly is preferable to `CostDisplay` here because the requested surface is a single aggregate with no live annotation or breakdown behavior.
-
-### 4.4 `frontend/tests/unit/data/projects.test.ts`
-
-Add failing data-layer tests before implementation and update relevant expectations to account for required `totalCost`.
-
-Production behavior to test:
-
-- Mixed team, chain, failed/killed, and active summaries aggregate into the correct per-project total.
-- A run contributes only one canonical amount, even when its manifest contains both total and lower-level cost sources.
-- Active `liveCost` is included once rather than ignored or added to another manifest cost.
-- Missing/null, malformed, negative, and non-finite-equivalent persisted values contribute zero and never turn `totalCost` into `NaN`, a string, or a negative number.
-- Unassigned runs receive their own numeric total.
-- Project totals are computed across the full project group before project-row pagination.
-- Existing snapshot reuse and defensive-copy behavior remains intact.
-
-Tests should use `toBeCloseTo` for decimal sums where floating-point addition is involved.
-
-### 4.5 `frontend/tests/unit/components/ProjectGroupingPages.test.tsx`
-
-Update the project hook fixtures to include required `totalCost` values and add UI assertions:
-
-- A non-zero project total uses existing two-decimal formatting.
-- A zero total renders `$0.00`.
-- The card shows only the aggregate cost text and no “Cost breakdown” content.
-- Existing navigation, pagination, loading, error, and empty-state assertions remain unchanged.
-
-## 5. Files Intentionally Left Unchanged
-
-### `frontend/src/app/api/v0/projects/route.ts`
-
-No implementation change is necessary. It already returns the complete typed object produced by `listProjectsPage()`. Once `ProjectSummary.totalCost` is added in the data layer, the JSON response automatically includes it.
-
-Maintain:
+Use a SHA-only snapshot key so artifacts do not depend on a worktree array index, which may drift:
 
 ```text
-GET /api/v0/projects?page={page}&page_size={page_size}
-→ {
-    items: ProjectSummary[],
-    total: number,
-    page: number,
-    page_size: number
+session/commit-details/v1/{lowercase-full-sha}.json
+```
+
+Before reading a snapshot, the dashboard must verify that the requested full SHA is present in the **selected manifest worktree**. The SHA-only artifact key does not replace that authorization check.
+
+```ts
+type FilePatchState = 'complete' | 'truncated' | 'omitted' | 'binary' | 'empty'
+type CommitDiffState = 'complete' | 'partial'
+
+interface PersistedCommitSnapshotV1 {
+  schemaVersion: 1
+  hash: string
+  capturedAt: string
+  header: {
+    subject: string
+    message: string
+    authorName: string | null
+    authorEmail: string | null
+    authoredAt: string | null
+    committerName: string | null
+    committerEmail: string | null
+    committedAt: string | null
   }
+  summary: {
+    filesChanged: number
+    additions: number
+    deletions: number
+    binaryFiles: number
+    renamedFiles: number
+    filesOmitted: number
+    filesNotListed: number
+  }
+  files: Array<{
+    path: string
+    oldPath?: string
+    status: string
+    additions: number
+    deletions: number
+    binary: boolean
+    patchState: FilePatchState
+    patch?: string
+  }>
+  diffState: CommitDiffState
+}
 ```
 
-No pagination or endpoint contract change beyond the additive `items[].totalCost` field.
+`patch`, when present, is the per-file `git show --format= --patch` segment beginning with `diff --git`. A truncated patch is a truncated prefix and must still begin with that header. `complete` requires a patch; `truncated` requires a present partial patch; `omitted` means no patch was retained; `binary` means no text patch; and `empty` means the valid diff segment is empty.
 
-### `frontend/src/lib/api.ts`
+`summary.filesOmitted` counts listed file records whose `patchState` is `omitted`. `summary.filesNotListed` counts files omitted from the file list because of the file-count cap. Validate `filesChanged === files.length + filesNotListed`. `diffState` is `complete` exactly when every listed file state is `complete`, `empty`, or `binary` **and** `filesNotListed === 0`; it is `partial` if any file is `truncated` or `omitted`, or if any files are not listed. An empty file list with no files omitted/not listed is complete. Reject snapshots whose hash does not exactly match the requested SHA or whose summary and patch-state fields are inconsistent.
 
-No implementation change is necessary. `useProjects` already uses:
+### Required harness follow-up, explicitly out of scope
 
-```ts
-PaginatedResponse<ProjectSummary>
-```
+Document this exact follow-up in `docs/commit-provenance.md`; do not implement it in this run:
 
-The updated interface propagates the additive field through SWR without a new hook or fetcher.
+- Files: harness `src/workspace/worktree.ts` and `extensions/lib/tmux-subagent-lifecycle.ts`.
+- In `teardownCharterWorktree`, capture snapshots **after commit listing and before any `removeWorktree` or branch deletion**. Capture must happen on success and on paths that retain a branch/worktree for recovery, so a teardown outcome does not determine whether commit detail survives.
+- Include **target-entry commits as well as shared/member worktree commits**. Target entries currently have an early-return/no-worktree path; route their listed commits through the same snapshot-capture helper before that return, without attempting worktree removal. Lifecycle target commit listings must invoke that helper while the target repository and commits are still available.
+- Store artifacts at `session/commit-details/v1/{sha}.json` in the run artifact directory. Keep manifest commit records/evidence as the complete commit-set source; snapshots supplement them.
+- Write snapshots atomically with a temporary file in the same directory followed by rename.
+- Enforce these concrete limits: **256 KiB per file patch**, **10 MiB aggregate snapshot artifact bytes per run**, and **500 file records per commit**. Reserve up to **2 MiB** of the aggregate budget for snapshot metadata and use at most **8 MiB** for patch payloads. A patch over its per-file cap is stored as a valid `diff --git`-prefixed prefix with `patchState: 'truncated'`; if the aggregate patch budget is exhausted, omit subsequent patches and mark them `omitted`. If a commit has more than 500 changed files, include at most 500 file records, set `filesNotListed` to the remaining count, and mark the commit partial. If metadata cannot be written within the reserved/remaining aggregate budget, omit that snapshot and record a bounded snapshot-capture status in the manifest; never drop the commit hash from the manifest. Capture failures must not prevent normal teardown/reporting.
+- Harness tests for these behaviors are follow-up acceptance tests listed below. They are not run or claimed as completed in this dashboard-only task.
 
-Retain the existing non-polling collection configuration. This keeps the enhancement aligned with established projects-page behavior and avoids disturbing the explicit tests that project collections do not poll. Active costs are refreshed when the projects API is requested/revalidated, but the page will not continuously update them in-place.
+The final report must state that the harness follow-up remains outstanding and must not claim end-to-end durable diffs.
 
-### `frontend/src/components/ui/CostDisplay.tsx` and `frontend/src/lib/utils.ts`
+## Files to create or modify
 
-No changes. Reuse `formatCost` exactly as implemented and do not alter global formatting behavior.
+### Dashboard repository
 
-### API and hook tests
+1. **Modify `frontend/src/lib/types/commits.ts`**
+   - Add explicit V1 snapshot, file patch-state, and commit diff-state types.
+   - Include `summary.filesOmitted` and `summary.filesNotListed`; extend detail types to distinguish live detail, saved V1 detail, legacy metadata-only detail, and unavailable/missing detail.
+   - Add run/worktree degradation or truncation fields to `RunCommits`.
+   - Keep legacy-compatible fields and avoid `any`.
 
-`frontend/tests/unit/api/project-routes.test.ts` and `frontend/tests/unit/api-project-hooks.test.tsx` should not require production-driven changes because neither route forwarding nor SWR key/config behavior changes. An API pass-through assertion populated entirely from the mocked `listProjectsPage` would already pass before implementation and would not be a useful red TDD test.
+2. **Modify `frontend/src/lib/data/commits.ts`**
+   - For a **live, trusted `worktreePath` only**, and only when `base` passes `exactHash`, enumerate run commits using `base..HEAD`; use fixed Git argv and place the validated range after `--end-of-options`.
+   - Never enumerate `base..HEAD` against `repoDir` or a target-repo path. Do not use either as fallback for run commit enumeration.
+   - Use manifest commits as the canonical source for finished runs. If base is missing/invalid or a worktree is removed/untrusted, use manifest commits rather than arbitrary repository history.
+   - Normalize harness `merge_evidence.deliveredCommits: string[]` by matching hashes to `commits[]` records and marking matched records merged. Preserve compatibility with legacy object-form `deliveredCommits`.
+   - Hard-cap live enumeration at **5,000 commits per worktree**. Reaching the cap sets `degraded: true` and an overall truncated/degraded result.
+   - Bound response contents independently of page: at most **100 worktree entries**, **25 commit records per worktree** in returned worktree summaries, and **100 commit items per page**. Trim subjects to 512 characters and displayed paths to 1,024 characters. If records are dropped, mark truncation/degradation. Normalize only known, bounded evidence fields instead of copying arbitrary manifest objects.
+   - Preserve the paginated response contract: `items`, `total`, `page`, and `page_size`.
 
-## 6. Component and Boundary Design
+3. **Modify `frontend/src/lib/data/commitDetails.ts`**
+   - Require the exact requested hash in the selected manifest worktree before Git inspection or snapshot reads.
+   - Prefer live Git detail for an available trusted worktree; otherwise read and validate `session/commit-details/v1/{sha}.json`.
+   - Require an exact snapshot/request hash match; validate schema, file records, summary counts, `filesOmitted`, `filesNotListed`, patch-state invariants, and commit-level `diffState`.
+   - Parse present patches into the existing `DiffLine` representation.
+   - Preserve metadata-only behavior for legacy records without snapshots; never represent missing legacy patch data as an empty diff.
 
-### Server-only boundary
+4. **Secure snapshot reads in `frontend/src/lib/data/commitDetails.ts` or a focused server-only helper**
+   - Derive the path from constants and a validated, lowercased full SHA only; never use an artifact path supplied by a manifest or request.
+   - Use `lstat` to reject symlinks and non-regular files in relevant components. Enforce a fixed maximum file-byte size **before JSON parse**.
+   - Open with `O_NOFOLLOW` where available, read through the opened descriptor, and verify final real-path containment within the resolved run directory. Use `lstat` and containment checks where `O_NOFOLLOW` is unavailable.
+   - Reject traversal, symlink escapes, oversized files, malformed JSON, and unsupported schema versions with safe outcomes.
 
-`frontend/src/lib/data/runs.ts` remains the only layer that reads and aggregates filesystem artifacts. Project-cost calculation belongs here because:
+5. **Modify `frontend/src/lib/data/gitInspection.ts`**
+   - Preserve shell-free `execFile`, fixed argv, timeout, and output limits.
+   - Permit live range inspection only on trusted live worktree paths and with a validated exact-hash base. Keep `--end-of-options` and `--` argument discipline.
+   - Map Git timeout/output-limit failures to sanitized degraded/unavailable outcomes.
 
-- It has access to normalized canonical run summaries.
-- It prevents client duplication of business rules.
-- It ensures every consumer of `/api/v0/projects` receives the same total.
-- It can reuse the existing snapshot/cache without extra filesystem work.
+6. **Modify `frontend/src/components/runs/CommitsViewer.tsx`**
+   - Preserve the existing typed props and selected-commit URL navigation.
+   - Pass `isActive` to `useCommitDetail(charter, runId, selected, index, isActive)` so detail requests revalidate only for live runs and stop revalidating after completion.
+   - Show an explicit truncated/degraded-list notice when caps apply. Keep live/saved, provenance, and worktree/location labels.
+   - Render uncommitted changes as a grouped, non-navigable list by worktree, labelled **“uncommitted — diff not available.”** Do not add an endpoint or link for uncommitted diffs.
 
-### API boundary
+7. **Modify `frontend/src/components/runs/CommitDetailViewer.tsx`**
+   - Keep the existing typed detail prop and callback API and keyboard-accessible file disclosures.
+   - Keep skeleton placeholders, not spinners, while loading.
+   - Browse changed files and render per-file additions, deletions, rename/binary status, and line diffs.
+   - Label live versus saved data, and clearly distinguish truncated, omitted, binary, and empty patches. Never render missing patch content as an empty diff.
 
-`GET /api/v0/projects` serializes the paginated `ProjectSummary` result. It must not format currency.
+8. **Modify API routes**
+   - Update `frontend/src/app/api/v0/runs/[charter]/[run_id]/commits/route.ts` to enforce the 100-item page-size bound and safely return truncation/degradation data.
+   - Update `frontend/src/app/api/v0/runs/[charter]/[run_id]/commits/[hash]/route.ts` to retain exact hash/worktree validation and safely represent snapshot, legacy metadata-only, and unavailable states.
+   - Do not expose raw filesystem paths, Git stderr, or parse errors.
 
-### SWR boundary
+9. **Modify `frontend/src/lib/api.ts`**
+   - Keep SWR as the client boundary and preserve active-run polling.
+   - Ensure detail refresh is enabled only while the run is active and disabled on completion. Keep types aligned to new list and detail states.
+   - Do not add an uncommitted-diff hook.
 
-`useProjects` continues to return:
+10. **Modify `docs/commit-provenance.md`**
+    - Document the SHA-only V1 contract, hash authorization, per-file patch states, snapshot validation and dashboard limits, live-only trusted `base..HEAD` enumeration, manifest-canonical finished runs, and legacy metadata-only behavior.
+    - Document the exact out-of-scope harness follow-up described above: the two harness files; capture inside `teardownCharterWorktree` after commit listing and before removal/deletion; inclusion of target-entry as well as shared/member commits; atomic temp-file-and-rename writes; and the **256 KiB / 10 MiB / 500-file** limits, including the metadata/patch budget split and limit outcomes.
+    - State clearly that dashboard support alone does not provide end-to-end durability.
 
-```ts
-ReturnType<
-  typeof useSWR<PaginatedResponse<ProjectSummary>>
->
-```
+### Server/client boundary and data flow
 
-No client-side aggregation should be added because the page receives only one page of project rows and should not need raw runs.
+- Keep manifest reads, Git invocation, snapshot reads/validation, and patch parsing in server-only `frontend/src/lib/data/*`.
+- API route handlers return sanitized typed JSON only.
+- `frontend/src/lib/api.ts` remains the SWR client boundary.
+- `CommitsViewer` and `CommitDetailViewer` remain client components because they use URL search state, browser history, and interactive file selection.
+- Flow: run-detail page → active-aware SWR hook → commits route → server-only manifest and live-worktree reader → bounded paginated JSON. Selecting a commit calls the existing detail endpoint → manifest hash authorization → trusted live Git, or V1 snapshot fallback → normalized detail JSON.
+- Uncommitted files remain a display-only grouped list; no uncommitted-diff endpoint is added.
+- No dependency addition is planned. Use Yarn if package changes become necessary.
 
-### Client component boundary
+## Security and resource constraints
 
-`ProjectsPage` remains a client component because it owns pagination state and calls the SWR hook. `ProjectCard` remains a presentational child using a typed `ProjectSummary`. Currency formatting is presentation logic and is applied only in the card.
+- Validate charter/run components and exact 40- or 64-character hexadecimal commit SHAs.
+- Run `base..HEAD` only against a live trusted `worktreePath` with an exact-hash-valid base. Never query `repoDir` or target repos for that range.
+- Enforce `HANGAR_TRUSTED_REPO_ROOTS` containment and real-path checks before Git inspection; never pass an untrusted manifest path to Git.
+- Derive the artifact path from constants and SHA only; require the hash in the selected manifest worktree; reject symlinks and verify containment within the run directory.
+- Use `lstat`, enforce snapshot byte limits before parsing, open with `O_NOFOLLOW` where supported, and verify final real-path containment.
+- Bound manifest/artifact bytes, worktree count, live commits per worktree (5,000), returned worktrees (100), per-worktree response records (25), page items (100), displayed field lengths, files, and patches. Report caps explicitly.
+- Validate snapshot consistency: matching hash; required patch for `complete`; `diff --git` prefix for complete/truncated patches; no text patch for binary/empty/omitted; `filesChanged === files.length + filesNotListed`; correct `filesOmitted`; summary counts consistent with listed records; and `diffState` derived consistently from patch states plus `filesNotListed`.
+- Use fixed, shell-free Git arguments with timeout/output limits. Do not expose stderr, internal paths, rejected raw values, or arbitrary manifest objects.
 
-No Server Component conversion is appropriate for this small enhancement.
+## TDD breakdown — tests to write before implementation
 
-## 7. TDD Breakdown
+### Dashboard commit data, source selection, and bounds
+- `getRunCommits` enumerates `base..HEAD` only for a live trusted worktree with an exact-hash-valid base.
+- The validated base range follows `--end-of-options` and Git is invoked shell-free with bounded timeout/output.
+- Missing base falls back to manifest commits without querying Git.
+- Invalid base falls back to manifest commits without querying Git.
+- A removed worktree with `repoDir` present does not query that repository for run commits.
+- A finished run uses manifest commits as canonical, not repository history.
+- Live enumeration caps at 5,000 and marks the worktree/run degraded and truncated.
+- The UI displays an explicit truncated-list notice for a capped result.
+- Each response caps worktrees at 100, per-worktree records at 25, and page items at 100.
+- Serialized response size remains bounded on page 1 and a later page; pages do not carry unbounded worktree commit arrays.
+- Harness-shaped `merge_evidence.deliveredCommits: string[]` joins to `commits[]` subjects and yields merged provenance.
+- Legacy object-form `deliveredCommits` continues to normalize correctly.
+- Malformed manifest records are isolated without discarding valid commits.
 
-Write these failing test cases before production implementation:
+### Dashboard snapshot format and security
+- A valid SHA-keyed V1 snapshot returns changed-file metadata and parsed diffs after worktree removal.
+- A snapshot whose hash differs from the requested SHA is rejected.
+- A complete file requires a patch beginning with `diff --git`.
+- A truncated patch, when present, begins with `diff --git`.
+- Omitted, binary, and empty states reject incompatible text patches.
+- `filesOmitted` matches the number of listed omitted-patch records.
+- `filesNotListed` matches `filesChanged - files.length`.
+- Summary counts match normalized listed records and the unlisted-file count.
+- Commit `diffState` is complete exactly for complete/empty/binary file states with no unlisted files; it is partial when a patch is truncated/omitted or files are not listed.
+- Unsupported schemas, malformed records, invalid hashes, oversized artifacts, excessive file records, oversized patches, and inconsistent summaries fail safely.
+- Artifact byte cap is enforced before JSON parsing.
+- Snapshot reads use `O_NOFOLLOW` where available and reject symlinked files/directories.
+- Final real-path containment rejects artifact paths escaping the run root.
+- SHA-only path resolution rejects traversal and malformed selectors.
+- A snapshot cannot be read unless its exact SHA exists in the selected manifest worktree.
+- Live trusted Git detail is preferred; a valid snapshot is used when Git fails.
+- Legacy finished records without snapshots do not claim an empty diff.
+- A successful live-empty result does not revive stale persisted data.
+- Untrusted worktrees and Git timeout/output failures do not invoke unsafe commands or leak paths/stderr.
 
-1. **`frontend/tests/unit/data/projects.test.ts` — “aggregates one canonical cost per run for each project, including active live cost”**
-   - Create completed team, chain, terminal failed/killed, and active team runs for one project.
-   - Give lower-level/per-agent/step data values that would expose accidental double counting.
-   - Assert the project’s `totalCost` equals the sum of only `liveCost ?? cost` once per run.
+### API and UI
+- Commits route enforces pagination bounds and returns the bounded response shape.
+- Detail route preserves exact hash/worktree validation and safely reports saved, legacy metadata-only, and missing states.
+- Commits UI displays active status and truncation/degradation.
+- Commit controls navigate to selected commit detail; uncommitted files are non-navigable.
+- Uncommitted files are grouped by worktree and labelled “uncommitted — diff not available.”
+- Detail UI displays changed-file metadata and complete file diffs.
+- Binary, empty, omitted, and truncated states are distinct and correctly described.
+- Commit-detail loading renders a skeleton, not a spinner.
+- `CommitsViewer` passes the active-run value to `useCommitDetail`.
+- Active detail data revalidates while the run is active and stops revalidating when the run completes.
+- Loading, error, empty, unavailable, and malformed states remain accessible and do not expose raw error payloads.
 
-2. **`frontend/tests/unit/data/projects.test.ts` — “returns zero for missing or unusable project costs without corrupting valid totals”**
-   - Cover missing/null cost, malformed runtime team total, negative cost, and a valid sibling cost.
-   - Assert invalid amounts add zero, valid amounts remain included, and the result is a finite non-negative number.
+### Harness follow-up tests to document, not execute in this dashboard-only run
+- Shared/member capture happens after commit listing and before any worktree removal or branch deletion; tests assert call order.
+- A teardown outcome that retains a worktree/branch still captures listed commits before returning.
+- Target-entry commits are captured through the shared snapshot helper before the target-entry early return, with no worktree removal or branch deletion attempted.
+- Target-entry commits from the lifecycle’s target-repository listing produce SHA-keyed artifacts just like shared/member commits.
+- Artifacts are written to `session/commit-details/v1/{sha}.json` using a temporary file and rename; interrupted writes do not leave a partial final artifact.
+- A patch within 256 KiB is complete; a patch exceeding 256 KiB is stored only as a `diff --git`-prefixed truncated patch.
+- Exhausting the 8 MiB aggregate patch budget produces omitted patches while preserving file/commit metadata and marking snapshot `diffState: 'partial'`.
+- Exceeding 500 changed files records no more than 500 file entries, sets `filesNotListed` accurately, and marks the snapshot partial.
+- Total artifacts never exceed 10 MiB per run; metadata reserve is at most 2 MiB and patch payloads at most 8 MiB.
+- When metadata cannot fit within the aggregate budget, the artifact is not written, commit hashes remain in the manifest, and a bounded snapshot-capture status is recorded.
+- Capture failure or limit handling does not prevent normal worktree teardown, completion bookkeeping, or run reporting.
 
-3. **`frontend/tests/unit/data/projects.test.ts` — “aggregates an independent total for Unassigned runs”**
-   - Include cost-bearing assigned and unassigned runs.
-   - Assert `project: null` receives only the unassigned aggregate.
+## Assumptions and acceptance
 
-4. **`frontend/tests/unit/data/projects.test.ts` — “calculates complete project totals before paginating project rows”**
-   - Put multiple runs in a project and request a project page size smaller than the number of project groups.
-   - Assert the returned project row still contains the total across all of that project’s runs.
+This plan authorizes dashboard changes only. The harness producer change is definitively out of scope. The dashboard may implement and test consumption of the V1 contract but cannot establish that new runs produce it.
 
-5. **`frontend/tests/unit/components/ProjectGroupingPages.test.tsx` — “renders each project’s formatted total cost without a breakdown”**
-   - Supply a decimal total and a zero total through the mocked `useProjects`.
-   - Assert `$12.35 total cost` and `$0.00 total cost`.
-   - Assert no “Cost breakdown” UI is rendered.
-
-Existing project aggregation/card tests should also be updated so all mocked `ProjectSummary` objects satisfy the new required field.
-
-## 8. Validation Commands
-
-Use Yarn from `frontend/`.
-
-### Red/green focused checks
-
-```bash
-cd frontend
-yarn test:run tests/unit/data/projects.test.ts
-yarn test:run tests/unit/components/ProjectGroupingPages.test.tsx
-```
-
-### Related regression checks
-
-```bash
-cd frontend
-yarn test:run \
-  tests/unit/data/projects.test.ts \
-  tests/unit/data/live-cost.test.ts \
-  tests/unit/api/project-routes.test.ts \
-  tests/unit/api-project-hooks.test.tsx \
-  tests/unit/components/ProjectGroupingPages.test.tsx \
-  tests/unit/utils.test.ts
-```
-
-### Broader validation
-
-```bash
-cd frontend
-yarn typecheck
-yarn lint
-yarn test:run
-yarn test:coverage
-yarn build
-```
-
-Playwright is not required for this isolated card enhancement unless the project’s normal release gate mandates it. If used with the expected server/fixture setup:
-
-```bash
-cd frontend
-yarn test:e2e
-```
-
-## 9. Dependencies and Package Management
-
-- Add no dependencies.
-- Use existing `formatCost`.
-- Use Yarn 1.22.22 for frontend commands.
-- No `uv`, Python package, FastAPI, Pydantic, database, or container-service changes.
-
-## 10. Risks and Mitigations
-
-### Double counting
-
-**Risk:** Summing team totals, member usage, session events, or chain steps again at project level.
-
-**Mitigation:** Aggregate only one already-normalized `RunSummary` amount per `CollectedRun`, using `liveCost ?? cost`.
-
-### Malformed filesystem data
-
-**Risk:** Team usage is not exhaustively runtime-validated before all summary paths; an unexpected string, negative value, or non-finite value could corrupt a reduce.
-
-**Mitigation:** Validate the selected summary amount during project aggregation and treat unusable values as zero.
-
-### Active-cost freshness
-
-**Risk:** `useProjects` is intentionally non-polling, so an already-open projects page does not continuously advance active-run totals.
-
-**Mitigation:** Preserve current collection conventions and scope. The server snapshot refreshes live cost on subsequent API requests/revalidation. Do not alter polling behavior for this small enhancement.
-
-### Floating-point display
-
-**Risk:** Decimal additions may contain binary floating-point residue.
-
-**Mitigation:** Preserve full numeric aggregation and apply the existing `formatCost` only in the UI; use `toBeCloseTo` in data tests.
-
-### Unrelated changes
-
-**Risk:** Broad refactoring of run cost parsing or project page layout could disturb mature behavior.
-
-**Mitigation:** Limit production edits to `ProjectSummary`, `listProjectsPage`, and project-card rendering. Do not change run-level cost precedence, API pagination, SWR configuration, or shared formatting.
-
-## 11. Assumptions and Open Questions
-
-- “Runs/artifacts” refers to the run-artifact directories already represented by `CollectedRun`, not arbitrary files such as `input.md` or `output.md`, which carry no independent canonical cost.
-- Total spent should include observed cost for active runs because it has already been incurred. If product intent is terminal-only accounting, the reducer would instead use only `run.cost`; current run UI conventions favor `liveCost ?? cost`.
-- Missing or malformed cost means “no usable recorded amount” and contributes zero rather than making the entire project total unavailable.
-- A zero-cost project should explicitly display `$0.00`, not a dash.
-- No cost breakdown, tooltip, model split, token details, or “live” badge should be introduced.
-
-## 12. Confidence
-
-**High.** The project already has a centralized project aggregation function and canonical run-summary cost fields. The enhancement is additive and can be implemented without new routes, hooks, dependencies, or filesystem traversals.
+Acceptance requires dashboard tests for active enumeration, completed-manifest compatibility, authorized snapshot fallback, file browsing/diffs, patch-state consistency, security/resource caps, active detail refresh stopping on completion, skeleton loading, and grouped uncommitted-only display. The documentation and final report must state that the harness follow-up remains outstanding and must **not** claim end-to-end durable finished-run diffs.
